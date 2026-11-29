@@ -1,6 +1,12 @@
 import 'dart:async';
 
-/// Auto disposable StreamController
+/// Lazily created broadcast StreamController.
+///
+/// The underlying controller is created on first use and stays open when the
+/// last listener cancels, so a [Stream] obtained earlier keeps delivering to
+/// new listeners. A broadcast stream with no listener drops events, so an
+/// idle controller holds nothing. [initialEvent] runs every time the stream
+/// goes from no listener to one. Only an explicit [close] ends it.
 class BleShieldNativeStreamController<T> {
   Future<T> Function()? initialEvent;
   BleShieldNativeStreamController({this.initialEvent});
@@ -33,7 +39,6 @@ class BleShieldNativeStreamController<T> {
           if (event != null) add(event);
         } catch (_) {}
       },
-      onCancel: close,
     );
   }
 }

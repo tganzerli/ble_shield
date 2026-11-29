@@ -1,3 +1,11 @@
+## 0.2.4
+
+- Fix: a characteristic value stream (and the scan, connection, pairing and
+  availability streams) kept from an earlier call stopped delivering events
+  once all its listeners had cancelled; later notifications on the same
+  connection were dropped without an error. The streams now stay open.
+  This is the only change from 0.2.3.
+
 ## 0.2.3
 
 - Documentation only: the README covers installation, runtime permissions

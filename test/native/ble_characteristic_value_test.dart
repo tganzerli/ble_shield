@@ -25,6 +25,24 @@ void main() {
     expect(update.timestamp, 1234567890);
   });
 
+  test('a stored characteristic stream delivers after every listener cancelled',
+      () async {
+    final platform = _MockPlatform();
+    final stream = platform.characteristicValueStream(deviceId, charId);
+    final first = stream.listen((_) {});
+    await first.cancel();
+    final got = <List<int>>[];
+    var done = false;
+    stream.listen(got.add, onDone: () => done = true);
+    platform.updateCharacteristicValue(
+        deviceId, charId, Uint8List.fromList([7]), null);
+    await Future<void>.delayed(Duration.zero);
+    expect(got, [
+      [7]
+    ]);
+    expect(done, isFalse);
+  });
+
   test('onValueChange carries a null timestamp when the platform reports none',
       () async {
     final platform = _MockPlatform();

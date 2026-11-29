@@ -23,8 +23,11 @@ Future<void> wait(int ms) => Future<void>.delayed(Duration(milliseconds: ms));
 ///
 /// Build the [BleShield] inside [body]: its GATT lock holds a completed future
 /// whose callbacks run in the zone that created it, and fake time never drains
-/// a zone outside its own. Code that reads `DateTime.now()` (the scan's
-/// `removeIfGone`) does not follow fake time: keep those tests on `test`.
+/// a zone outside its own. Fake time moves `clock.now()` (`package:clock`)
+/// but not `DateTime.now()`: code under test reads the time through `clock`.
+/// Read streams with `listen`, not `first`: `first` waits for the cancel
+/// future, which a broadcast stream completes in the root zone, and fake time
+/// never drains it.
 @isTest
 void fakeTest(String description, Future<void> Function() body,
     {Timeout? timeout}) {

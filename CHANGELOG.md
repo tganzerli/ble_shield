@@ -1,3 +1,10 @@
+## 0.4.1
+
+- New runtime dependency `clock` (`^1.1.1`, already in every Flutter app
+  through the SDK). Scan timestamps (`ScanResult.lastSeen`) and the
+  `removeIfGone` pruning read `clock.now()`; outside tests it is
+  `DateTime.now()`, so behavior does not change.
+
 ## 0.4.0
 
 - Web is now a declared platform, on Web Bluetooth through `dart:js_interop`

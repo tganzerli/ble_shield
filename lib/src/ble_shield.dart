@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 
 import 'errors.dart';
@@ -655,7 +656,7 @@ class BleShield {
         serviceData: {
           for (final e in d.serviceData.entries) e.key: e.value.toList(),
         },
-        lastSeen: DateTime.now(),
+        lastSeen: clock.now(),
       );
 
   void _onAdvertisement(BleDevice d) {
@@ -698,7 +699,7 @@ class BleShield {
   void _prune() {
     final window = _removeIfGone;
     if (window == null) return;
-    final limit = DateTime.now().subtract(window);
+    final limit = clock.now().subtract(window);
     final before = _seen.length;
     _seen.removeWhere((_, r) => r.lastSeen.isBefore(limit));
     if (_seen.length != before) _results.set(List.unmodifiable(_seen.values));

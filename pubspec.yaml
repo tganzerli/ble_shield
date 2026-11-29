@@ -3,7 +3,7 @@ description: >-
   Defensive BLE central for Flutter (Android, iOS, macOS, Web): cached state,
   aggregated scan, serialized GATT, connect timeouts, managed auto-reconnect,
   typed errors.
-version: 0.4.0
+version: 0.4.1
 homepage: https://github.com/tganzerli/ble_shield
 repository: https://github.com/tganzerli/ble_shield
 issue_tracker: https://github.com/tganzerli/ble_shield/issues
@@ -14,6 +14,8 @@ environment:
   flutter: ">=3.19.0"
 
 dependencies:
+  # Scan timestamps read clock.now(): fake_async moves it in tests.
+  clock: ^1.1.1
   flutter:
     sdk: flutter
   # The app's generated web plugin registrant imports it. SDK package: no

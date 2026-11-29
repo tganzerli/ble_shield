@@ -219,18 +219,21 @@ void main() {
       await shield.stopScan();
     });
 
-    // Real clock: removeIfGone ages results with DateTime.now()
-    // (lib/src/ble_shield.dart), which fake time does not move.
-    test('removeIfGone drops devices that stopped advertising', () async {
+    fakeTest('removeIfGone drops devices that stopped advertising', () async {
       final shield = build();
+      final lists = <List<ScanResult>>[];
+      shield.scanResults.listen(lists.add);
       await shield.startScan(removeIfGone: const Duration(milliseconds: 200));
       fake.advertise('AA:00:00:00:00:01');
       for (var i = 0; i < 8; i++) {
         fake.advertise('AA:00:00:00:00:02');
         await wait(50);
       }
-      final now = await shield.scanResults.first;
-      expect(now.map((r) => r.remoteId), ['aa:00:00:00:00:02']);
+      final ids = [
+        for (final l in lists) l.map((r) => r.remoteId).toList(),
+      ];
+      expect(ids, contains(equals(['aa:00:00:00:00:01', 'aa:00:00:00:00:02'])));
+      expect(ids.last, ['aa:00:00:00:00:02']);
       await shield.stopScan();
     });
 

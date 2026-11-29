@@ -175,6 +175,25 @@ void main() {
       ]);
     });
 
+    test('a stored onValueReceived stream delivers after every listener left',
+        () async {
+      final n = await chr(a, notifyChr);
+      final stream = n.onValueReceived;
+      final first = stream.listen((_) {});
+      await settle();
+      await first.cancel();
+      final got = <List<int>>[];
+      var done = false;
+      stream.listen(got.add, onDone: () => done = true);
+      await settle();
+      fake.emitValue(a, notifyChr, [1]);
+      await settle();
+      expect(got, [
+        [1]
+      ]);
+      expect(done, isFalse);
+    });
+
     test('native errors are typed', () async {
       final c = await chr(a, notifyChr);
       fake.gattError = PlatformException(

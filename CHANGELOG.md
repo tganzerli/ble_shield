@@ -1,3 +1,10 @@
+## 0.4.2
+
+- Fix: a characteristic value stream (and the scan, connection, pairing and
+  availability streams) kept from an earlier call stopped delivering events
+  once all its listeners had cancelled; later notifications on the same
+  connection were dropped without an error. The streams now stay open.
+
 ## 0.4.1
 
 - New runtime dependency `clock` (`^1.1.1`, already in every Flutter app

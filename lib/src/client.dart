@@ -172,8 +172,74 @@ class BleShieldClient {
     _lease.paused = false;
     if (_lease.active || _lease.starting) {
       _shield._wakeBudget();
-      await _shield._reconcileQuietly();
+      await _shield._reconcileQuietly(requester: name);
     }
+  }
+
+  // ------------------------------------------------------------------ gatt
+
+  /// Whether [pauseGatt] holds this client's GATT operations.
+  bool get isGattPaused => _shield._gattPaused.contains(name);
+
+  /// Holds this client's operations on the global GATT lock, so the default
+  /// client has the radio to itself (for example during a firmware update or
+  /// a memory read). The priority policy is the app's.
+  ///
+  /// Takes effect before the first `await`, and for operations already
+  /// waiting. A held operation keeps its place in the queue and runs after
+  /// [resumeGatt]; the wait does not count toward its timeout. The operation
+  /// holding the lock finishes. Held:
+  ///
+  /// - this client's [connect];
+  /// - reads, writes, notification changes, discovery and auto-reconnect
+  ///   attempts of a device whose owners are all named clients that are
+  ///   paused, and that the default client has not connected (a device of
+  ///   the default client and of this client counts as the default
+  ///   client's). These are held whoever calls them, the default client
+  ///   included.
+  ///
+  /// Never held: disconnections and [BleShield.systemDevices].
+  ///
+  /// A held [connect] still runs for its device: until [resumeGatt], the
+  /// default client's [ShieldDevice.connect] of that device throws
+  /// [ShieldErrorCode.connectInProgress] and another client's [connect] joins
+  /// it. While it still waits for the lock, this client's [disconnect] or
+  /// [dispose], or [ShieldDevice.disconnect], fails it at once with
+  /// [ShieldErrorCode.connectFailed]; a client that joined it and still owns
+  /// the device then runs its own connect. A connect the lock was already
+  /// handed to runs on (use `abortConnect`).
+  ///
+  /// With [abortConnect], a [connect] of this client that holds the lock is
+  /// aborted as [ShieldDevice.disconnect] aborts a connect, without touching
+  /// reconnection: it fails with [ShieldErrorCode.cancelled] and
+  /// [ShieldError.client] set to this client, and the client does not become
+  /// an owner. Connect again after [resumeGatt]. A connect that only waits is
+  /// held, not aborted; one the lock was already handed to counts as holding
+  /// it. The future completes when the aborted connect has ended (at once
+  /// when there is none); it never throws.
+  ///
+  /// The pause holds until [resumeGatt] or [dispose]. Calling it again
+  /// changes nothing, except that [abortConnect] still aborts.
+  Future<void> pauseGatt({bool abortConnect = false}) async {
+    _checkAlive();
+    _shield._gattPaused.add(name);
+    if (!abortConnect) return;
+    final aborted = <Future<void>>[
+      for (final device in _shield._devices.values.toList())
+        if (device._abortConnectOf(name) case final running?) running,
+    ];
+    await Future.wait(aborted);
+  }
+
+  /// Lets this client's held GATT operations run again, in the order they
+  /// came. Idempotent.
+  Future<void> resumeGatt() async {
+    _checkAlive();
+    _resumeGatt();
+  }
+
+  void _resumeGatt() {
+    if (_shield._gattPaused.remove(name)) _shield._mutex.reevaluate();
   }
 
   // ------------------------------------------------------------- ownership
@@ -196,6 +262,11 @@ class BleShieldClient {
   /// connect another client is running is awaited rather than failing with
   /// [ShieldErrorCode.connectInProgress]. Fails like [ShieldDevice.connect];
   /// on a failure that leaves no link, this client does not become an owner.
+  ///
+  /// Throws [ShieldErrorCode.notOwner] for a device the default client
+  /// connected in this session (with [ShieldDevice.connect]) and has not
+  /// disconnected, unless this client already owns it. A drop keeps the
+  /// device the default client's while its auto-reconnect is on.
   Future<ShieldDevice> connect(
     String remoteId, {
     Duration timeout = const Duration(seconds: 35),
@@ -204,6 +275,7 @@ class BleShieldClient {
     final device = _shield.device(remoteId);
     final id = device.remoteId;
     await _shield._loadOwners();
+    _checkNotDefaultHeld(id); // no await before _addOwner
     final added = _shield._addOwner(id, name);
     try {
       for (var running = device._connectFuture;
@@ -211,8 +283,16 @@ class BleShieldClient {
           running = device._connectFuture) {
         await running;
       }
+      // A disconnect or dispose of this client while it waited ends it here,
+      // so it neither connects nor hands back a device it no longer owns.
+      if (_disposed || !_ownsId(id)) {
+        throw ShieldError(
+          ShieldErrorCode.connectFailed,
+          'connect of $id cancelled by client "$name"',
+        );
+      }
       if (!device.isConnected || device._needsOwnConnect) {
-        await device.connect(timeout: timeout);
+        await device._connect(timeout, client: name);
       }
     } catch (_) {
       if (added && !device.isConnected) _shield._removeOwner(id, name);
@@ -243,6 +323,9 @@ class BleShieldClient {
         'client "$name" does not own $id',
       );
     }
+    // This client's own connect still waiting for the lock ends here, even
+    // when other owners keep the device.
+    _shield._devices[id]?._withdrawConnectOf(name);
     if (_shield._removeOwner(id, name) > 0) return;
     final device = _shield.device(id);
     try {
@@ -256,11 +339,24 @@ class BleShieldClient {
   /// Makes this client an owner of [remoteId] without connecting: for a
   /// device restored by the OS or connected outside ble_shield, which no
   /// client owns yet and which only the default client sees.
+  ///
+  /// Throws [ShieldErrorCode.notOwner] for a device the default client
+  /// connected in this session and has not disconnected, as [connect] does.
   Future<void> claim(String remoteId) async {
     _checkAlive();
     final id = _shield._canonicalId(remoteId);
     await _shield._loadOwners();
+    _checkNotDefaultHeld(id);
     _shield._addOwner(id, name);
+  }
+
+  void _checkNotDefaultHeld(String id) {
+    if (_shield._defaultHeld.contains(id) && !_ownsId(id)) {
+      throw ShieldError(
+        ShieldErrorCode.notOwner,
+        'client "$name" cannot take $id: the default client connected it',
+      );
+    }
   }
 
   /// [BleShield.systemDevices], keeping only the devices this client owns.
@@ -294,6 +390,11 @@ class BleShieldClient {
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    // Its connects still waiting would run for a client that is gone.
+    for (final device in _shield._devices.values.toList()) {
+      device._withdrawConnectOf(name);
+    }
+    _resumeGatt();
     await _shield._stopLease(_lease);
     await _shield._loadOwners();
     for (final id in ownedIds.toList()) {

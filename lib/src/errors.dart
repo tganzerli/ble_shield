@@ -49,11 +49,15 @@ enum ShieldErrorCode {
   invalidArgument,
 
   /// The user dismissed a system picker (the browser's Bluetooth chooser in
-  /// `BleShield.requestDevice`).
+  /// `BleShield.requestDevice`), or `BleShieldClient.pauseGatt` with
+  /// `abortConnect` aborted a connect of that client ([ShieldError.client]
+  /// names it).
   cancelled,
 
   /// A [BleShieldClient] acted on a device it does not own (e.g.
-  /// `BleShieldClient.disconnect` of a device another client connected).
+  /// `BleShieldClient.disconnect` of a device another client connected), or
+  /// tried to take a device the default client connected
+  /// (`BleShieldClient.connect` or `claim`).
   notOwner,
 
   /// Anything else.
@@ -67,6 +71,7 @@ class ShieldError implements Exception {
     this.message, {
     this.platform,
     this.nativeCode,
+    this.client,
   });
 
   final ShieldErrorCode code;
@@ -79,11 +84,23 @@ class ShieldError implements Exception {
   /// Native status (e.g. Android GATT status 133), when known.
   final int? nativeCode;
 
+  /// For a failed scanner start: the name of the [BleShieldClient] whose
+  /// scan asked for it. Null when the default client asked (including
+  /// `BleShield.restartScan`), when the native scanner failed on its own, and
+  /// for every other error but the one below. When one start serves several requests (a
+  /// [BleShield.restartScan] running into a client's start), the client
+  /// whose call ran the start is named.
+  ///
+  /// For a connect that `BleShieldClient.pauseGatt` aborted
+  /// ([ShieldErrorCode.cancelled]): the client that paused.
+  final String? client;
+
   @override
   String toString() {
     final extra = [
       if (platform != null) platform!,
       if (nativeCode != null) 'native=$nativeCode',
+      if (client != null) 'client=$client',
     ];
     return 'ShieldError(${code.name}${extra.isEmpty ? '' : ', ${extra.join(', ')}'}): $message';
   }

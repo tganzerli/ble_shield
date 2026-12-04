@@ -135,7 +135,8 @@ All options are constructor parameters of `BleShield`:
 | `isSupported({wait})` | False only when the platform reports no BLE. |
 | `turnOn()` | Android with an Activity, or a platform package that turns the adapter on by itself (`supportsEnableBluetooth`). Throws `unsupported` elsewhere or with `canTurnOn: false`, `adapterOff` when declined, `operationTimeout` after `turnOnTimeout`. Never hangs. |
 | `startScan({withServices, mode, removeIfGone})` | Throws `unsupported` on the web (use `requestDevice`). Throws `scanAlreadyStarted` during a scan. Start failures are thrown and also emitted on `scanErrors`, and the native scan is stopped. `mode` (`lowPower` by default, `balanced`, `lowLatency`) applies to Android only. |
-| `stopScan()` | Idempotent, always sent to the native scanner, never throws. |
+| `stopScan()` | Idempotent and never throws. Without a named client scanning it is always sent to the native scanner, even when ble_shield believes it is already stopped; while one scans, only the default client's scan stops. |
+| `restartScan()` | Stops and starts the native scanner for every client that scans, keeping their sessions and results. Does nothing when none scans. See *Several clients in one app*. |
 | `requestDevice({withServices, optionalServices, optionalManufacturerData})` | Web only: opens the browser's Bluetooth chooser and returns the picked device as a `ScanResult` (`rssi` -127); connect it with `device(result.remoteId)`. Call it from a user gesture and list every service you will use (`withServices` also filters the chooser). Throws `cancelled` when the user dismisses the chooser, `unauthorized` without a user gesture, `deviceNotFound`, and `unsupported` on other platforms, in browsers without Web Bluetooth and outside a secure context. Does not touch the scan. |
 | `isScanningNow`, `isScanning` | Scan state kept by ble_shield, not a native flag. |
 | `scanResults` | Aggregated `List<ScanResult>`, re-emitted on every advertisement. |
@@ -168,13 +169,44 @@ await heartRate.disconnect(id);              // the last owner disconnects
 | `pauseScan()`, `resumeScan()` | Take the client out of the native scan and back, keeping its session: the hook for an app's priority policy (for example during a firmware update). |
 | `connect(id)`, `disconnect(id)` | The client becomes an owner. Ownership is shared: a second client's `connect` makes no native call, and the link stays until the last owner disconnects. `disconnect` of a device the client does not own throws `notOwner`. |
 | `claim(id)`, `owns(id)`, `ownedIds` | Adopt a restored or system device without connecting; query ownership. |
+| `connect(id)`, `claim(id)` on a default-client device | Refused with `notOwner` while the default client holds the device: it connected it with `ShieldDevice.connect` in this session and has not disconnected it. A drop keeps the device the default client's while its auto-reconnect is on. A client that already owned the device keeps it. |
+| `pauseGatt({abortConnect})`, `resumeGatt()`, `isGattPaused` | Hold the client's operations on the global GATT lock so the default client has the radio to itself (for example during a firmware update or a memory read). See below. |
 | `systemDevices`, `restoredDevices` | Only the client's own devices. A restored device no client owns is returned by `shield.restoredDevices()` only. |
-| `dispose()` | Ends the scan, gives up ownership and disconnects the devices the client was the last owner of. |
+| `dispose()` | Resumes the client's GATT, ends the scan, gives up ownership and disconnects the devices the client was the last owner of. |
 
 Ownership survives link losses. Pass a `DeviceOwnershipStore` to
 `BleShield(ownershipStore: ...)` to keep it across launches, so restored
 peripherals go back to their client. `ShieldDevice` objects are shared:
 disconnect through the client to keep the ownership checks.
+
+To recover a scanner that stopped delivering without reporting a failure,
+call `shield.restartScan()`: it stops and starts the native scanner for every
+client that scans, without ending any session. While a named client scans,
+`stopScan()` then `startScan()` on the default client do not touch the native
+scanner. A failed scanner start carries, in `ShieldError.client`, the name of
+the client whose scan asked for it (null for the default client).
+
+Every GATT operation of every device runs under one lock. To give the default
+client priority, pause the other clients:
+
+```dart
+await heartRate.pauseGatt(abortConnect: true); // before a firmware update
+// ... the default client's operations no longer wait for heartRate ...
+await heartRate.resumeGatt();
+```
+
+While a client is paused, its `connect` waits, and so do the reads, writes,
+notification changes, discoveries and auto-reconnect attempts of a device
+whose owners are all paused named clients and that the default client has not
+connected. A device the default client also has is never held. Held operations
+keep their place and run after `resumeGatt()`; the wait does not count toward
+their timeout. The operation holding the lock finishes, and disconnections are
+never held. With `abortConnect: true`, the client's `connect` that holds the
+lock is aborted (it fails with `cancelled`, `ShieldError.client` naming the
+client, and the client does not become an owner); connect again after
+resuming. The default client operating a device held this way waits too. A
+held `connect` still counts as running for its device: the default client's
+`connect` of it throws `connectInProgress`, and `disconnect` fails it at once.
 
 ### `ShieldDevice`
 
@@ -234,7 +266,8 @@ code is one of `adapterOff`, `notConnected`, `deviceNotFound`,
 `connectInProgress`, `connectTimeout`, `connectFailed`, `scanAlreadyStarted`,
 `scanFailed`, `characteristicNotFound`, `operationTimeout`, `gattFailed`,
 `unsupported`, `unauthorized`, `invalidArgument`, `cancelled` (the user
-dismissed the browser's chooser), `notOwner` (a client disconnected a device
+dismissed the browser's chooser, or `pauseGatt(abortConnect: true)` aborted a
+client's connect), `notOwner` (a client disconnected a device
 it does not own) or `unknown`. A `switch` over the code
 should keep a default branch: codes are added in minor versions. `platform`
 is `android`, `apple`, `windows` or `web`. No raw plugin

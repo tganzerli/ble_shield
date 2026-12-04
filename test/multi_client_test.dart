@@ -596,6 +596,828 @@ void main() {
     });
   });
 
+  group('restartScan', () {
+    test('restarts the native scanner under a named client, without a blip',
+        () async {
+      final shield = build();
+      final a = shield.client('a');
+      await shield.startScan(withServices: [fff0]);
+      await a.startScan(withServices: [hr]);
+      fake.advertise(x, services: [hr]);
+      await settle();
+      final scanning = <bool>[];
+      final aScanning = <bool>[];
+      shield.isScanning.listen(scanning.add);
+      a.isScanning.listen(aScanning.add);
+      await settle();
+      final starts = fake.startScanCount;
+      final stops = fake.stopScanCount;
+
+      // The default client's own stop+start does not touch the native scan.
+      await shield.stopScan();
+      await shield.startScan(withServices: [fff0]);
+      expect(fake.startScanCount, starts);
+      expect(fake.stopScanCount, stops);
+
+      await shield.restartScan();
+      expect(fake.stopScanCount, stops + 1);
+      expect(fake.startScanCount, starts + 1);
+      expect(nativeServices(), {hr, fff0});
+      expect(fake.nativeScanning, isTrue);
+      expect(a.isScanningNow, isTrue);
+      expect(aScanning, everyElement(isTrue));
+      expect(idsOf(await a.scanResults.first), {x});
+      expect(scanning.last, isTrue);
+    });
+
+    test('with only the default client: stop then start, results kept',
+        () async {
+      final shield = build();
+      await shield.startScan(withServices: [hr]);
+      fake.advertise(x, services: [hr]);
+      await settle();
+      fake.calls.clear();
+      await shield.restartScan();
+      expect(fake.calls.where((c) => c.endsWith('Scan')),
+          ['stopScan', 'startScan']);
+      expect(nativeServices(), {hr});
+      expect(shield.isScanningNow, isTrue);
+      expect(idsOf(await shield.scanResults.first), {x});
+    });
+
+    test('does nothing when no client scans or every scan is paused', () async {
+      final shield = build();
+      await shield.restartScan();
+      expect(fake.calls.where((c) => c.endsWith('Scan')), isEmpty);
+
+      final a = shield.client('a');
+      await a.startScan(withServices: [hr]);
+      a.pauseScan();
+      await settle();
+      final calls = fake.calls.length;
+      await shield.restartScan();
+      expect(fake.calls.length, calls);
+    });
+
+    test('repeated calls and a running start coalesce into one start',
+        () async {
+      final shield = build();
+      final a = shield.client('a');
+      await a.startScan(withServices: [hr]);
+      final starts = fake.startScanCount;
+      fake.startScanDelay = const Duration(milliseconds: 30);
+      await Future.wait([shield.restartScan(), shield.restartScan()]);
+      expect(fake.startScanCount, starts + 1);
+      expect(a.isScanningNow, isTrue);
+    });
+
+    fakeTest('waits for the Android budget under a named client', () async {
+      final shield = build();
+      final a = shield.client('a');
+      final b = shield.client('b');
+      await a.startScan(withServices: [hr]); // start 1
+      for (var i = 1; i <= 4; i++) {
+        await b.startScan(withServices: [uuid(i)]); // starts 2-5
+        await b.stopScan();
+      }
+      var done = false;
+      unawaited(shield.restartScan().then((_) => done = true));
+      await wait(29000);
+      expect(fake.startScanCount, 5);
+      expect(fake.nativeScanning, isTrue); // the old scan runs while waiting
+      expect(done, isFalse);
+      await wait(4000);
+      expect(fake.startScanCount, 6);
+      expect(done, isTrue);
+      expect(a.isScanningNow, isTrue);
+    });
+
+    fakeTest('iOS restarts at once, with no budget', () async {
+      final shield = build(target: iOS);
+      final a = shield.client('a');
+      final b = shield.client('b');
+      final started = clock.now();
+      await a.startScan(withServices: [hr]);
+      for (var i = 1; i <= 6; i++) {
+        await b.startScan(withServices: [uuid(i)]);
+        await b.stopScan();
+      }
+      await shield.restartScan();
+      expect(fake.startScanCount, 8);
+      expect(clock.now().difference(started),
+          lessThan(const Duration(seconds: 1)));
+    });
+
+    fakeTest('a pause during the budget wait releases it without a start',
+        () async {
+      final shield = build();
+      final a = shield.client('a');
+      final b = shield.client('b');
+      await a.startScan(withServices: [hr]);
+      for (var i = 1; i <= 4; i++) {
+        await b.startScan(withServices: [uuid(i)]);
+        await b.stopScan();
+      }
+      var done = false;
+      unawaited(shield.restartScan().then((_) => done = true));
+      await wait(1000);
+      a.pauseScan();
+      await wait(100);
+      expect(done, isTrue);
+      expect(fake.startScanCount, 5);
+      expect(fake.nativeScanning, isFalse);
+    });
+
+    test('a failed restart is thrown, emitted and ends every session',
+        () async {
+      final shield = build();
+      final a = shield.client('a');
+      await a.startScan(withServices: [hr]);
+      final aErrors = <ShieldError>[];
+      a.scanErrors.listen(aErrors.add);
+      fake.startScanError = PlatformException(
+          code: '${BleShieldNativeErrorCode.scanFailed.index}');
+      await expectLater(shield.restartScan(),
+          throwsA(shieldError(ShieldErrorCode.scanFailed)));
+      await settle();
+      expect(a.isScanningNow, isFalse);
+      expect(fake.nativeScanning, isFalse);
+      expect(aErrors.single.client, isNull); // the default client asked
+    });
+  });
+
+  group('the client that asked for a failed start', () {
+    test("a named client's start failure carries its name", () async {
+      final shield = build();
+      final a = shield.client('a');
+      final errors = <ShieldError>[];
+      shield.scanErrors.listen(errors.add);
+      fake.startScanError = PlatformException(
+          code: '${BleShieldNativeErrorCode.scanFailed.index}');
+      await expectLater(
+          a.startScan(withServices: [hr]),
+          throwsA(isA<ShieldError>()
+              .having((e) => e.client, 'client', 'a')
+              .having((e) => e.code, 'code', ShieldErrorCode.scanFailed)));
+      await settle();
+      expect(errors.single.client, 'a');
+      expect(errors.single.toString(), contains('client=a'));
+    });
+
+    test("the default client's start failure has none", () async {
+      fake.startScanError = PlatformException(
+          code: '${BleShieldNativeErrorCode.scanFailed.index}');
+      await expectLater(build().startScan(),
+          throwsA(isA<ShieldError>().having((e) => e.client, 'client', null)));
+    });
+
+    test('a resume whose start fails names the resumed client', () async {
+      final shield = build();
+      final a = shield.client('a');
+      await a.startScan(withServices: [hr]);
+      a.pauseScan();
+      await settle();
+      final errors = <ShieldError>[];
+      shield.scanErrors.listen(errors.add);
+      fake.startScanError = PlatformException(
+          code: '${BleShieldNativeErrorCode.scanFailed.index}');
+      await a.resumeScan();
+      await settle();
+      expect(errors.single.client, 'a');
+      expect(a.isScanningNow, isFalse);
+    });
+  });
+
+  group("the default client's devices", () {
+    test('a named client cannot connect or claim them', () async {
+      final shield = build();
+      final a = shield.client('a');
+      await shield.device(x).connect();
+      await expectLater(
+          a.connect(x), throwsA(shieldError(ShieldErrorCode.notOwner)));
+      await expectLater(a.claim(x.toUpperCase()),
+          throwsA(shieldError(ShieldErrorCode.notOwner)));
+      expect(a.owns(x), isFalse);
+      expect(fake.connects.length, 1);
+    });
+
+    test('an explicit disconnect gives them back', () async {
+      final shield = build();
+      final a = shield.client('a');
+      await shield.device(x).connect();
+      await shield.device(x).disconnect();
+      await settle();
+      await a.connect(x);
+      expect(a.owns(x), isTrue);
+
+      await shield.device(y).connect();
+      await shield.device(y).disconnect(rearm: false);
+      await settle();
+      await a.claim(y);
+      expect(a.owns(y), isTrue);
+    });
+
+    test('a drop keeps them while auto-reconnect is on, not when it is off',
+        () async {
+      final shield = build();
+      final a = shield.client('a');
+      final dx = shield.device(x);
+      dx.setAutoReconnect(true);
+      await dx.connect();
+      fake.emitConnection(x, false);
+      await settle();
+      await expectLater(
+          a.claim(x), throwsA(shieldError(ShieldErrorCode.notOwner)));
+
+      await shield.device(y).connect();
+      fake.emitConnection(y, false);
+      await settle();
+      await a.claim(y);
+      expect(a.owns(y), isTrue);
+    });
+
+    test('turning auto-reconnect off after a drop gives them back', () async {
+      final shield = build();
+      final a = shield.client('a');
+      final dx = shield.device(x);
+      dx.setAutoReconnect(true, delay: const Duration(hours: 1));
+      await dx.connect();
+      fake.emitConnection(x, false);
+      await settle();
+      await expectLater(
+          a.claim(x), throwsA(shieldError(ShieldErrorCode.notOwner)));
+      dx.setAutoReconnect(false);
+      await a.claim(x);
+      expect(a.owns(x), isTrue);
+    });
+
+    fakeTest(
+        'a pending attempt that fails after auto-reconnect is off gives them back',
+        () async {
+      final shield = build();
+      final a = shield.client('a');
+      final dx = shield.device(x);
+      dx.setAutoReconnect(true, delay: const Duration(milliseconds: 10));
+      await dx.connect();
+      final attempt = Completer<void>();
+      fake.onConnect = (_, __) => attempt.future;
+      fake.emitConnection(x, false);
+      await wait(50); // the attempt is pending in the OS
+      dx.setAutoReconnect(false);
+      await expectLater(
+          a.claim(x), throwsA(shieldError(ShieldErrorCode.notOwner)));
+      attempt.completeError(PlatformException(
+          code: '${BleShieldNativeErrorCode.connectionFailed.index}'));
+      await settle();
+      await a.claim(x);
+      expect(a.owns(x), isTrue);
+    });
+
+    fakeTest('an adapter off that ends a pending attempt gives them back',
+        () async {
+      final shield = build();
+      final a = shield.client('a');
+      final dx = shield.device(x);
+      dx.setAutoReconnect(true, delay: const Duration(milliseconds: 10));
+      await dx.connect();
+      fake.onConnect = (_, __) => Completer<void>().future;
+      fake.emitConnection(x, false);
+      await wait(50);
+      dx.setAutoReconnect(false);
+      await expectLater(
+          a.claim(x), throwsA(shieldError(ShieldErrorCode.notOwner)));
+      fake.setAvailability(AvailabilityState.poweredOff);
+      await settle();
+      await a.claim(x);
+      expect(a.owns(x), isTrue);
+    });
+
+    test(
+        "a named owner's connect failing after auto-reconnect is off gives them back",
+        () async {
+      final shield = build();
+      final a = shield.client('a');
+      final b = shield.client('b');
+      final dx = shield.device(x);
+      dx.setAutoReconnect(true, delay: const Duration(hours: 1));
+      await a.connect(x);
+      await dx.connect(); // marks; a stays an owner
+      fake.emitConnection(x, false);
+      await settle(); // armed: the mark stays
+      fake.onConnect = (_, __) async {
+        await wait(20);
+        throw PlatformException(
+            code: '${BleShieldNativeErrorCode.connectionFailed.index}');
+      };
+      final connecting = a.connect(x);
+      await wait(5);
+      dx.setAutoReconnect(false); // a's connect still runs: the mark stays
+      await expectLater(
+          b.claim(x), throwsA(shieldError(ShieldErrorCode.notOwner)));
+      await expectLater(connecting, throwsA(isA<ShieldError>()));
+      await b.claim(x);
+      expect(b.owns(x), isTrue);
+    });
+
+    test(
+        'a failed connect of the default client keeps an earlier mark while '
+        'auto-reconnect is on', () async {
+      final shield = build();
+      final a = shield.client('a');
+      final dx = shield.device(x);
+      dx.setAutoReconnect(true, delay: const Duration(hours: 1));
+      await dx.connect();
+      fake.emitConnection(x, false);
+      await settle();
+      fake.connectError = PlatformException(
+          code: '${BleShieldNativeErrorCode.connectionFailed.index}');
+      await expectLater(dx.connect(), throwsA(isA<ShieldError>()));
+      await expectLater(
+          a.claim(x), throwsA(shieldError(ShieldErrorCode.notOwner)));
+    });
+
+    test('a disposed device does not clear the mark of its successor',
+        () async {
+      var calls = 0;
+      fake.onConnect = (id, _) async {
+        if (calls++ == 0) {
+          await wait(30); // the old instance's attempt fails late
+          throw PlatformException(
+              code: '${BleShieldNativeErrorCode.connectionFailed.index}');
+        }
+        fake.emitConnection(id, true);
+      };
+      final shield = build();
+      final a = shield.client('a');
+      final first = shield.device(x);
+      final stale = first.connect().then((_) {}, onError: (_) {});
+      await settle(); // its native connect is running
+      await first.dispose();
+      final next = shield.device(x).connect(); // marks at once
+      await stale;
+      await next;
+      await settle();
+      await expectLater(
+          a.claim(x), throwsA(shieldError(ShieldErrorCode.notOwner)));
+    });
+
+    test('turning auto-reconnect off while connected keeps them', () async {
+      final shield = build();
+      final a = shield.client('a');
+      final dx = shield.device(x);
+      dx.setAutoReconnect(true);
+      await dx.connect();
+      dx.setAutoReconnect(false);
+      await expectLater(
+          a.claim(x), throwsA(shieldError(ShieldErrorCode.notOwner)));
+    });
+
+    test('a connect of the default client in flight is seen', () async {
+      fake.connectDelay = const Duration(milliseconds: 50);
+      final shield = build();
+      final a = shield.client('a');
+      final results = await Future.wait([
+        shield.device(x).connect().then((_) => 'ok'),
+        a.connect(x).then((_) => 'ok', onError: (Object e) => '$e'),
+      ]);
+      expect(results[0], 'ok');
+      expect(results[1], contains('notOwner'));
+      expect(a.owns(x), isFalse);
+      expect(fake.connects.length, 1);
+    });
+
+    test("a failed connect of the default client leaves no mark", () async {
+      fake.connectError = PlatformException(
+          code: '${BleShieldNativeErrorCode.connectionFailed.index}');
+      final shield = build();
+      final a = shield.client('a');
+      await expectLater(
+          shield.device(x).connect(), throwsA(isA<ShieldError>()));
+      fake.connectError = null;
+      await a.connect(x);
+      expect(a.owns(x), isTrue);
+    });
+
+    test('an owner from before keeps its device; another client does not',
+        () async {
+      final shield = build();
+      final a = shield.client('a');
+      final b = shield.client('b');
+      await a.connect(x);
+      await shield.device(x).connect(); // already connected: no native call
+      await a.connect(x);
+      expect(a.owns(x), isTrue);
+      await expectLater(
+          b.connect(x), throwsA(shieldError(ShieldErrorCode.notOwner)));
+      expect(fake.connects.length, 1);
+    });
+
+    test('a restored device is not marked: a named client may claim it',
+        () async {
+      final shield = build();
+      final a = shield.client('a');
+      fake.emitConnection(x, true);
+      await settle();
+      await a.claim(x);
+      expect(a.owns(x), isTrue);
+    });
+
+    test('disposing the device, or the shield, drops the mark', () async {
+      final shield = build();
+      final a = shield.client('a');
+      await shield.device(x).connect();
+      await shield.device(x).dispose();
+      await a.claim(x);
+      expect(a.owns(x), isTrue);
+    });
+
+    test('the mark is not persisted', () async {
+      final store = InMemoryDeviceOwnershipStore();
+      final first = BleShield(
+          platform: fake, targetPlatform: android, ownershipStore: store);
+      await first.device(x).connect();
+      await first.dispose();
+      final second = BleShield(
+          platform: fake, targetPlatform: android, ownershipStore: store);
+      final a = second.client('a');
+      await a.claim(x);
+      expect(a.owns(x), isTrue);
+    });
+  });
+
+  group('pauseGatt', () {
+    // A connect that stays connecting until [connectNow] or a disconnect.
+    void holdConnects(Set<String> ids) {
+      fake.onConnect = (id, _) async {
+        if (!ids.contains(id.toLowerCase())) {
+          fake.emitConnection(id, true);
+          return;
+        }
+        fake.states[id.toLowerCase()] = BleConnectionState.connecting;
+      };
+    }
+
+    List<String> discovers() => [
+          for (final c in fake.calls)
+            if (c.startsWith('discover:')) c
+        ];
+
+    test("a paused client's device waits; the default client goes first",
+        () async {
+      final shield = build();
+      final a = shield.client('a');
+      await a.connect(x);
+      await shield.device(y).connect();
+      await a.pauseGatt();
+      expect(a.isGattPaused, isTrue);
+
+      final held = shield.device(x).discoverServices();
+      await shield.device(y).discoverServices();
+      await settle();
+      expect(discovers(), ['discover:$y']);
+
+      await a.resumeGatt();
+      expect(a.isGattPaused, isFalse);
+      await held;
+      expect(discovers(), ['discover:$y', 'discover:$x']);
+    });
+
+    fakeTest('an operation already waiting is held; the one running finishes',
+        () async {
+      final shield = build();
+      final a = shield.client('a');
+      await a.connect(x);
+      await a.connect(z);
+      await shield.device(y).connect();
+      fake.gattDelay = const Duration(seconds: 1);
+      final running = shield.device(z).discoverServices();
+      await settle();
+      final queued = shield.device(x).discoverServices();
+      final behind = shield.device(y).discoverServices();
+      await a.pauseGatt();
+      await running;
+      await behind;
+      await wait(5000);
+      expect(discovers(), ['discover:$z', 'discover:$y']);
+      await a.resumeGatt();
+      await queued;
+      expect(discovers().last, 'discover:$x');
+    });
+
+    test(
+        'a device the default client also has, or another running client, is '
+        'not held', () async {
+      final shield = build();
+      final a = shield.client('a');
+      final b = shield.client('b');
+      await a.connect(x);
+      await shield.device(x).connect(); // the default client's too
+      await a.connect(y);
+      await b.connect(y);
+      await a.pauseGatt();
+      await shield.device(x).discoverServices();
+      await shield.device(y).discoverServices();
+      expect(discovers(), ['discover:$x', 'discover:$y']);
+
+      await b.pauseGatt();
+      final held = shield.device(y).disconnect(); // never held
+      await held;
+      expect(shield.device(y).isConnected, isFalse);
+    });
+
+    test('every owner paused holds the device; one resuming frees it',
+        () async {
+      final shield = build();
+      final a = shield.client('a');
+      final b = shield.client('b');
+      await a.connect(x);
+      await b.connect(x);
+      await a.pauseGatt();
+      await b.pauseGatt();
+      final held = shield.device(x).discoverServices();
+      await settle();
+      expect(discovers(), isEmpty);
+      await b.resumeGatt();
+      await held;
+      expect(discovers(), ['discover:$x']);
+    });
+
+    test("the client's own connect waits, and disconnect never does", () async {
+      final shield = build();
+      final a = shield.client('a');
+      await a.connect(x);
+      await a.pauseGatt();
+      await a.disconnect(x);
+      expect(shield.device(x).isConnected, isFalse);
+
+      final connecting = a.connect(y);
+      await settle();
+      expect(fake.connects.map((c) => c.$1), [x]);
+      await a.resumeGatt();
+      await connecting;
+      expect(shield.device(y).isConnected, isTrue);
+    });
+
+    test('pause and resume are idempotent; dispose resumes', () async {
+      final shield = build();
+      final a = shield.client('a');
+      final b = shield.client('b');
+      await a.connect(x);
+      await b.connect(x);
+      await a.resumeGatt();
+      await a.pauseGatt();
+      await a.pauseGatt();
+      await b.pauseGatt();
+      final held = shield.device(x).discoverServices();
+      await settle();
+      expect(discovers(), isEmpty);
+      await b.dispose(); // resumes b first: x is no longer all-paused
+      await held;
+      expect(discovers(), ['discover:$x']);
+      await a.resumeGatt();
+      await a.resumeGatt();
+      expect(a.isGattPaused, isFalse);
+
+      await a.pauseGatt();
+      final c = shield.client('c');
+      await c.connect(z);
+      await c.pauseGatt();
+      final heldZ = shield.device(z).discoverServices();
+      await settle();
+      await c.dispose();
+      await heldZ; // released by the dispose, ahead of its disconnect
+      expect(discovers().last, 'discover:$z');
+      expect(shield.device(z).isConnected, isFalse);
+    });
+
+    test('abortConnect aborts the connect holding the lock with cancelled',
+        () async {
+      holdConnects({x});
+      final shield = build();
+      final a = shield.client('a');
+      final connecting = a.connect(x);
+      await settle();
+      expect(fake.connects.map((c) => c.$1), [x]);
+      final aborted = expectLater(
+          connecting,
+          throwsA(isA<ShieldError>()
+              .having((e) => e.code, 'code', ShieldErrorCode.cancelled)
+              .having((e) => e.client, 'client', 'a')));
+      await a.pauseGatt(abortConnect: true);
+      await aborted;
+      expect(a.owns(x), isFalse);
+      expect(fake.calls, contains('disconnect:$x'));
+
+      // The lock is free for the default client while a stays paused.
+      await shield.device(y).connect();
+      expect(shield.device(y).isConnected, isTrue);
+
+      await a.resumeGatt();
+      fake.onConnect = null;
+      await a.connect(x);
+      expect(a.owns(x), isTrue);
+    });
+
+    test('abortConnect leaves a waiting connect held, and other clients alone',
+        () async {
+      holdConnects({x, y});
+      final shield = build();
+      final a = shield.client('a');
+      final b = shield.client('b');
+      final bConnect = b.connect(x); // holds the lock
+      await settle();
+      final aConnect = a.connect(y); // waits
+      await settle();
+      await a.pauseGatt(abortConnect: true);
+      expect(fake.calls.where((c) => c.startsWith('disconnect')), isEmpty);
+
+      fake.emitConnection(x, true);
+      await bConnect;
+      await settle();
+      expect(fake.connects.map((c) => c.$1), [x], reason: 'a is held');
+
+      await a.resumeGatt();
+      await settle();
+      fake.emitConnection(y, true);
+      await aConnect;
+      expect(a.owns(y), isTrue);
+    });
+
+    test('a connect cancelled by disconnect still fails with connectFailed',
+        () async {
+      holdConnects({x});
+      final shield = build();
+      final a = shield.client('a');
+      final connecting = a.connect(x);
+      await settle();
+      final aborted = expectLater(
+          connecting, throwsA(shieldError(ShieldErrorCode.cancelled)));
+      await a.pauseGatt(abortConnect: true);
+      await aborted;
+      await a.resumeGatt();
+      final again = shield.device(x).connect();
+      await settle();
+      await shield.device(x).disconnect();
+      await expectLater(
+          again, throwsA(shieldError(ShieldErrorCode.connectFailed)));
+    });
+
+    test('a held connect counts as running; disconnect fails it at once',
+        () async {
+      final shield = build();
+      final a = shield.client('a');
+      await a.pauseGatt();
+      final held = a.connect(x);
+      final failed = expectLater(
+          held, throwsA(shieldError(ShieldErrorCode.connectFailed)));
+      await settle();
+      await expectLater(shield.device(x).connect(),
+          throwsA(shieldError(ShieldErrorCode.connectInProgress)));
+      await a.disconnect(x).catchError((_) {});
+      await failed;
+      expect(a.owns(x), isFalse);
+      expect(fake.connects, isEmpty, reason: 'it never reached the native');
+      await shield.device(x).connect();
+      expect(shield.device(x).isConnected, isTrue);
+      await a.resumeGatt();
+    });
+
+    test(
+        "a client's disconnect fails its held connect; a joined client "
+        'connects on its own', () async {
+      final shield = build();
+      final a = shield.client('a');
+      final b = shield.client('b');
+      await a.pauseGatt();
+      final held = a.connect(x);
+      final failed = expectLater(
+          held, throwsA(shieldError(ShieldErrorCode.connectFailed)));
+      await settle();
+      final joined = b.connect(x); // waits for a's connect
+      await settle();
+      await a.disconnect(x); // b stays an owner
+      await failed;
+      await joined;
+      expect(shield.device(x).isConnected, isTrue);
+      expect(a.owns(x), isFalse);
+      expect(b.owns(x), isTrue);
+      expect(fake.connects.map((c) => c.$1), [x], reason: "only b's connect");
+      await a.resumeGatt();
+      await settle();
+      expect(fake.connects, hasLength(1));
+    });
+
+    test('a joined client that disconnects while waiting does not connect',
+        () async {
+      final shield = build();
+      final a = shield.client('a');
+      final b = shield.client('b');
+      await a.pauseGatt();
+      final aConnect = a.connect(x);
+      final aFailed = expectLater(
+          aConnect, throwsA(shieldError(ShieldErrorCode.connectFailed)));
+      await settle();
+      final bConnect = b.connect(x); // joins a's held connect
+      final bFailed = expectLater(
+          bConnect, throwsA(shieldError(ShieldErrorCode.connectFailed)));
+      await settle();
+      await b.disconnect(x); // a still owns it
+      await a.disconnect(x);
+      await aFailed;
+      await bFailed;
+      await a.resumeGatt();
+      await settle();
+      expect(fake.connects, isEmpty);
+      expect(shield.device(x).isConnected, isFalse);
+      expect(a.owns(x) || b.owns(x), isFalse);
+    });
+
+    test("a client's dispose and ShieldDevice.dispose fail a held connect",
+        () async {
+      final shield = build();
+      final a = shield.client('a');
+      await a.pauseGatt();
+      final heldX = a.connect(x);
+      final failedX = expectLater(
+          heldX, throwsA(shieldError(ShieldErrorCode.connectFailed)));
+      await settle();
+      await shield.device(x).dispose();
+      await failedX;
+
+      final heldY = a.connect(y);
+      final failedY = expectLater(
+          heldY, throwsA(shieldError(ShieldErrorCode.connectFailed)));
+      await settle();
+      await a.dispose();
+      await failedY;
+      await settle();
+      expect(fake.connects, isEmpty, reason: 'neither reached the native');
+    });
+
+    test('the default client marking a device frees its held operation',
+        () async {
+      final shield = build();
+      final a = shield.client('a');
+      await a.connect(x);
+      await a.pauseGatt();
+      final held = shield.device(x).discoverServices();
+      await settle();
+      expect(discovers(), isEmpty);
+      await shield.device(x).connect(); // already connected: only marks
+      await held;
+      expect(discovers(), ['discover:$x']);
+    });
+
+    test('a running owner added by claim frees a held operation', () async {
+      final shield = build();
+      final a = shield.client('a');
+      final b = shield.client('b');
+      await a.connect(x);
+      await a.pauseGatt();
+      final held = shield.device(x).discoverServices();
+      await settle();
+      expect(discovers(), isEmpty);
+      await b.claim(x);
+      await held;
+      expect(discovers(), ['discover:$x']);
+    });
+
+    test(
+        "a failed disconnect giving the default client's mark back frees a "
+        'held operation', () async {
+      final shield = build();
+      final a = shield.client('a');
+      await a.connect(x);
+      await shield.device(x).connect(); // the default client's too
+      await a.pauseGatt();
+      fake.disconnectError = PlatformException(code: 'boom');
+      final disconnecting = shield.device(x).disconnect(rearm: false);
+      final queued = shield.device(x).discoverServices(); // behind it
+      await expectLater(disconnecting, throwsA(isA<ShieldError>()));
+      await queued;
+      expect(discovers(), ['discover:$x']);
+    });
+
+    fakeTest("a paused client's auto-reconnect waits and is not aborted",
+        () async {
+      final shield = build();
+      final a = shield.client('a');
+      final dx = shield.device(x);
+      dx.setAutoReconnect(true, delay: const Duration(milliseconds: 10));
+      await a.connect(x);
+      await a.pauseGatt(abortConnect: true);
+      fake.emitConnection(x, false);
+      await wait(1000);
+      expect(fake.connects.where((c) => c.$2), isEmpty,
+          reason: 'the attempt is held');
+      expect(fake.calls.where((c) => c.startsWith('disconnect')), isEmpty);
+      await a.resumeGatt();
+      await wait(1000);
+      expect(fake.connects.where((c) => c.$2), hasLength(1));
+      expect(dx.isConnected, isTrue);
+    });
+  });
+
   group('several subscribers', () {
     test('two subscribers per stream, cancelled in either order', () async {
       final shield = build();

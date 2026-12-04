@@ -625,6 +625,73 @@ class BleShield {
     await _reconcileSoon();
   }
 
+  /// Stops and starts the native scanner again for every client that scans,
+  /// without ending any session: [isScanningNow] stays true and the result
+  /// lists are kept. For an app that restarts the scanner to recover from a
+  /// scanner that stopped delivering without reporting a failure (seen on
+  /// Android): while a named client scans, [stopScan] then [startScan] only
+  /// end and start the default client's session and do not touch the native
+  /// scanner.
+  ///
+  /// Does nothing when no client wants the scan (none scans, or every scan is
+  /// paused), and when a native start is already running (it is a fresh
+  /// start). Repeated calls coalesce. On Android, while a named client scans,
+  /// the start waits within the budget of 5 starts per 30 seconds, like any
+  /// other start. A start failure is thrown, also emitted on [scanErrors],
+  /// and ends every session, as for [startScan].
+  Future<void> restartScan() async {
+    if (!_leases.any((l) => l.wants)) return;
+    // A restart already on its way (stopping or starting) is a fresh start.
+    final running = _restarting;
+    if (running != null) return running;
+    if (_nativeStarting) {
+      await _scanTail;
+      return;
+    }
+    final restart = _restart();
+    _restarting = restart;
+    try {
+      await restart;
+    } finally {
+      if (identical(_restarting, restart)) _restarting = null;
+    }
+  }
+
+  /// The [restartScan] in progress, joined by the calls made meanwhile.
+  Future<void>? _restarting;
+
+  Future<void> _restart() async {
+    _restartRequested = true;
+    try {
+      await _serialScan(_reconcileScan);
+    } catch (e) {
+      final error = e is ShieldError ? e : _map(e, ShieldOperation.scan);
+      _failScan(error, alwaysEmit: true);
+      throw error;
+    }
+    final early = _pendingScanFailure;
+    if (early != null) {
+      _pendingScanFailure = null;
+      _failScan(early);
+    }
+  }
+
+  /// Set by [restartScan]: the next reconciliation stops and starts the
+  /// native scanner even when the running scan covers every lease.
+  bool _restartRequested = false;
+
+  /// [error] with [ShieldError.client] set to [client].
+  static ShieldError _requestedBy(ShieldError error, String? client) =>
+      client == null || error.client != null
+          ? error
+          : ShieldError(
+              error.code,
+              error.message,
+              platform: error.platform,
+              nativeCode: error.nativeCode,
+              client: client,
+            );
+
   Future<void> _startLease(
     _ScanLease lease,
     List<String> withServices,
@@ -654,7 +721,8 @@ class BleShield {
     try {
       await _serialScan(_reconcileScan);
     } catch (e) {
-      final error = e is ShieldError ? e : _map(e, ShieldOperation.scan);
+      final error = _requestedBy(
+          e is ShieldError ? e : _map(e, ShieldOperation.scan), lease.name);
       _emitScanError(error); // while still starting, so this lease hears it
       lease.starting = false;
       // The native scanner is stopped: every other session ends with it.
@@ -692,11 +760,14 @@ class BleShield {
     await _reconcileSoon();
   }
 
-  Future<void> _reconcileQuietly() async {
+  /// [requester]: the named client whose change (a resume) may start the
+  /// native scanner, reported on a start failure ([ShieldError.client]).
+  Future<void> _reconcileQuietly({String? requester}) async {
     try {
       await _serialScan(_reconcileScan);
     } catch (e) {
-      final error = e is ShieldError ? e : _map(e, ShieldOperation.scan);
+      final error = _requestedBy(
+          e is ShieldError ? e : _map(e, ShieldOperation.scan), requester);
       _failScan(error, alwaysEmit: true);
     }
     final early = _pendingScanFailure;
@@ -738,13 +809,14 @@ class BleShield {
     while (true) {
       wanting = _leases.where((l) => l.wants).toList();
       if (wanting.isEmpty) {
+        _restartRequested = false;
         if (_nativeRunning) {
           _nativeRunning = false;
           await _stopNativeScan();
         }
         return;
       }
-      if (_nativeRunning && _covers(wanting)) return;
+      if (_nativeRunning && _covers(wanting) && !_restartRequested) return;
       final wait = _namedWantsScan ? _startBudgetWait() : Duration.zero;
       if (wait <= Duration.zero) break;
       // Wait for the budget, or for a change (a stop, a pause, a new lease)
@@ -761,6 +833,7 @@ class BleShield {
     final mode = wanting
         .map((l) => l.mode)
         .reduce((a, b) => _modeRank(a) >= _modeRank(b) ? a : b);
+    _restartRequested = false; // this start is the restart
     if (_nativeRunning) {
       _nativeRunning = false;
       await _stopNativeScan();
@@ -1033,6 +1106,29 @@ class BleShield {
   /// The live named clients, in creation order.
   List<BleShieldClient> get clients => List.unmodifiable(_clients.values);
 
+  /// Devices the default client connected in this session and has not
+  /// disconnected (canonical ids). Named clients cannot take them
+  /// ([BleShieldClient.connect], [BleShieldClient.claim]). Kept while
+  /// something can bring the link back (auto-reconnect armed, a pending OS
+  /// request, a connect in flight); never persisted.
+  final Set<String> _defaultHeld = {};
+
+  /// Names of the clients whose GATT operations wait
+  /// ([BleShieldClient.pauseGatt]).
+  final Set<String> _gattPaused = {};
+
+  /// Whether a waiting GATT operation on [id] is held by a pause: the device
+  /// has owners, all of them named and paused, and the default client did
+  /// not connect it. A device of no client, of the default client or of a
+  /// client still running is never held.
+  bool _gattHeld(String id) {
+    if (_gattPaused.isEmpty || _defaultHeld.contains(id)) return false;
+    final owners = _owners[id];
+    return owners != null &&
+        owners.isNotEmpty &&
+        owners.every(_gattPaused.contains);
+  }
+
   /// Device id -> names of the clients that own it. Kept across drops, so
   /// auto-reconnect and restoration hand a device back to its owners.
   final Map<String, Set<String>> _owners = {};
@@ -1071,7 +1167,10 @@ class BleShield {
 
   bool _addOwner(String id, String name) {
     final added = (_owners[id] ??= {}).add(name);
-    if (added) _persistOwners();
+    if (added) {
+      _persistOwners();
+      _mutex.reevaluate();
+    }
     return added;
   }
 
@@ -1082,6 +1181,7 @@ class BleShield {
     if (owners.remove(name)) {
       if (owners.isEmpty) _owners.remove(id);
       _persistOwners();
+      _mutex.reevaluate();
     }
     return owners.length;
   }
@@ -1117,9 +1217,12 @@ class BleShield {
       await c._lease.close();
     }
     _clients.clear();
+    _gattPaused.clear();
+    _mutex.reevaluate();
     for (final d in _devices.values.toList()) {
       await d.dispose();
     }
+    _defaultHeld.clear();
     await _scanSub?.cancel();
     await _adapterSub?.cancel();
     _markAdapterAnswered(); // release subscribers still waiting

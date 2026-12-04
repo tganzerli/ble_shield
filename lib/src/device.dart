@@ -20,6 +20,20 @@ class ShieldDevice {
   /// change gives up.
   int _connectGeneration = 0;
 
+  /// The client whose [BleShieldClient.connect] runs [_connect]; null for the
+  /// default client.
+  String? _connectClient;
+
+  /// The running [_connect]'s place in the GATT lock: granted once the lock
+  /// is handed to it; withdrawn by [disconnect] and [dispose] while it waits.
+  GattTicket? _connectTicket;
+
+  /// The [_connectGeneration] a [BleShieldClient.pauseGatt] with
+  /// `abortConnect` set, and the client that asked: a connect it cancels fails
+  /// with [ShieldErrorCode.cancelled] instead of [ShieldErrorCode.connectFailed].
+  int? _pauseAbortGeneration;
+  String? _pauseAbortClient;
+
   /// Error details of the last disconnection event (native status).
   BleConnectionChange? _lastFailure;
 
@@ -105,7 +119,25 @@ class ShieldDevice {
   }
 
   void _onDropped() {
-    if (_autoReconnect && !_rearmSuspended) _arm(ReconnectOrigin.drop);
+    if (_autoReconnect && !_rearmSuspended) {
+      _arm(ReconnectOrigin.drop);
+    } else {
+      _releaseHeldIfOrphaned();
+    }
+  }
+
+  /// Drops the default client's mark ([BleShield._defaultHeld]) once nothing
+  /// can bring the link back to it: no link, no connect in flight, no pending
+  /// OS request and no reconnection that would arm.
+  void _releaseHeldIfOrphaned() {
+    // A disposed instance must not clear the mark of the device that replaced
+    // it under the same id.
+    if (_disposed) return;
+    if (isConnected || _connecting || _attemptPending || _armTimer != null) {
+      return;
+    }
+    if (_autoReconnect && !_rearmSuspended) return;
+    _shield._defaultHeld.remove(remoteId);
   }
 
   // ------------------------------------------------------------------- GATT
@@ -180,7 +212,7 @@ class ShieldDevice {
       } catch (e) {
         throw _shield._map(e, op);
       }
-    });
+    }, held: () => _shield._gattHeld(remoteId));
   }
 
   // ------------------------------------------------------------ connection
@@ -202,7 +234,15 @@ class ShieldDevice {
   /// operations of every other device.
   Future<void> connect({
     Duration timeout = const Duration(seconds: 35),
-  }) async {
+  }) =>
+      _connect(timeout);
+
+  /// [connect]; [client] names the [BleShieldClient] that connects, null for
+  /// the default client. A connect of the default client marks the device as
+  /// the default client's for this session, so named clients cannot take it
+  /// ([BleShield._defaultHeld]). A named client's connect waits while that
+  /// client's GATT is paused ([BleShieldClient.pauseGatt]).
+  Future<void> _connect(Duration timeout, {String? client}) async {
     _checkAlive();
     if (_connecting) {
       throw ShieldError(
@@ -210,27 +250,42 @@ class ShieldDevice {
         'connect already in progress for $remoteId',
       );
     }
+    // Before any await, so a named client's connect or claim that resumes
+    // while this one runs already sees it.
+    final marked = client == null && _shield._defaultHeld.add(remoteId);
+    if (marked) _shield._mutex.reevaluate();
     if (isConnected && !_needsOwnConnect) return;
     _connecting = true;
+    _connectClient = client;
     final done = Completer<void>();
     _connectFuture = done.future;
     final generation = _connectGeneration;
+    final ticket = _connectTicket = GattTicket();
     try {
       _shield._start();
       await _shield._mutex.protect(() async {
         if (generation != _connectGeneration || _disposed) {
-          throw const ShieldError(
-            ShieldErrorCode.connectFailed,
-            'connect cancelled by disconnect',
-          );
+          throw _cancelledConnect();
         }
         if (isConnected && !_needsOwnConnect) return;
         await _connectLocked(timeout, generation);
-      });
+      },
+          ticket: ticket,
+          held: client == null
+              ? null
+              : () => _shield._gattPaused.contains(client));
+    } catch (_) {
+      if (marked && !isConnected && !_disposed) {
+        _shield._defaultHeld.remove(remoteId);
+      }
+      rethrow;
     } finally {
       _connecting = false;
+      _connectClient = null;
+      _connectTicket = null;
       _connectFuture = null;
       done.complete();
+      _releaseHeldIfOrphaned();
     }
   }
 
@@ -257,17 +312,63 @@ class ShieldDevice {
       );
     } catch (e) {
       await _releaseNative();
-      if (generation != _connectGeneration) {
-        throw const ShieldError(
-          ShieldErrorCode.connectFailed,
-          'connect cancelled by disconnect',
-        );
-      }
+      if (generation != _connectGeneration) throw _cancelledConnect();
       throw _shield._map(e, ShieldOperation.connect,
           nativeCode: _lastFailure?.nativeErrorCode);
     }
     _needsOwnConnect = false;
     _setConnected(true);
+  }
+
+  /// The error of a connect that [disconnect], [dispose] or a
+  /// [BleShieldClient.pauseGatt] with `abortConnect` cancelled.
+  ShieldError _cancelledConnect() => _connectGeneration == _pauseAbortGeneration
+      ? ShieldError(
+          ShieldErrorCode.cancelled,
+          'connect to $remoteId aborted by pauseGatt of client '
+          '"$_pauseAbortClient"',
+          client: _pauseAbortClient,
+        )
+      : const ShieldError(
+          ShieldErrorCode.connectFailed,
+          'connect cancelled by disconnect',
+        );
+
+  /// Aborts the running connect of [client] once the GATT lock was handed to
+  /// it, as [disconnect] aborts a connect, without touching reconnection or
+  /// the default client's mark. Returns when that connect has ended; null
+  /// when there is none to abort (a connect that only waits is left held).
+  Future<void>? _abortConnectOf(String client) {
+    if (!_connecting || _connectClient != client) return null;
+    if (_connectTicket?.granted != true) return null;
+    final running = _connectFuture;
+    _pauseAbortGeneration = ++_connectGeneration;
+    _pauseAbortClient = client;
+    unawaited(_releaseNative());
+    return running;
+  }
+
+  /// Takes [client]'s [_connect] out of the GATT queue while it still waits
+  /// (a [BleShieldClient.disconnect] or `dispose` that leaves other owners):
+  /// it fails with [ShieldErrorCode.connectFailed], and a client that joined
+  /// it runs its own connect.
+  void _withdrawConnectOf(String client) {
+    final ticket = _connectTicket;
+    if (ticket == null || _connectClient != client) return;
+    _shield._mutex.withdraw(
+      ticket,
+      ShieldError(
+        ShieldErrorCode.connectFailed,
+        'connect of $remoteId cancelled by client "$client"',
+      ),
+    );
+  }
+
+  /// Fails at once a [_connect] still waiting for the GATT lock (held by a
+  /// pause or behind other operations), after [_connectGeneration] moved.
+  void _withdrawWaitingConnect() {
+    final ticket = _connectTicket;
+    if (ticket != null) _shield._mutex.withdraw(ticket, _cancelledConnect());
   }
 
   /// Cancels a native attempt and releases the GATT client. Never throws.
@@ -312,6 +413,8 @@ class ShieldDevice {
     // No session to end, and the default keeps reconnection: leave the
     // attempt of the link loss alone (no cancel, no native disconnect).
     if (rearm && _keepsLinkLossAttempt()) return;
+    // The session ends: named clients may take the device again.
+    final wasHeld = _shield._defaultHeld.remove(remoteId);
     _connectGeneration++;
     // Before any await, so the drop this causes already sees it.
     if (!rearm) _rearmSuspended = true;
@@ -319,6 +422,7 @@ class ShieldDevice {
     _shield._start();
     if (_connecting) {
       // Abort the attempt that holds (or waits for) the lock.
+      _withdrawWaitingConnect();
       await _releaseNative();
       return;
     }
@@ -340,6 +444,9 @@ class ShieldDevice {
     } catch (_) {
       // The session survived: its real drops must still re-arm.
       if (!rearm && isConnected) _rearmSuspended = false;
+      if (wasHeld && isConnected && _shield._defaultHeld.add(remoteId)) {
+        _shield._mutex.reevaluate();
+      }
       rethrow;
     }
   }
@@ -432,6 +539,9 @@ class ShieldDevice {
     if (!enabled) {
       _autoReconnect = false;
       _cancelArmed(ReconnectSkipReason.disabled);
+      // A pending OS request may still bring the link back: the mark then
+      // stays until the request ends.
+      _releaseHeldIfOrphaned();
       return;
     }
     _autoReconnect = true;
@@ -502,7 +612,7 @@ class ShieldDevice {
           platformConfig: _connectionConfig,
         ).then((_) => outcome.complete(null),
             onError: (Object e) => outcome.complete(e)));
-      });
+      }, held: () => _shield._gattHeld(remoteId));
     } catch (e) {
       if (!outcome.isCompleted) outcome.complete(e);
     }
@@ -519,6 +629,7 @@ class ShieldDevice {
     if (_autoReconnect && !isConnected && !_disposed && _armTimer == null) {
       _arm(ReconnectOrigin.retry);
     }
+    _releaseHeldIfOrphaned();
   }
 
   /// Called by [BleShield] on adapter transitions.
@@ -529,6 +640,7 @@ class ShieldDevice {
         _attemptPending = false;
         _needsRelease = true;
         _attemptGeneration++;
+        _releaseHeldIfOrphaned();
       }
       return;
     }
@@ -557,9 +669,11 @@ class ShieldDevice {
   Future<void> dispose() async {
     if (_disposed) return;
     _connectGeneration++;
+    _withdrawWaitingConnect();
     _onDispose();
     _disposed = true;
     _shield._devices.remove(remoteId);
+    _shield._defaultHeld.remove(remoteId);
     await _state.close();
     await _mtu.close();
     await _connectionParameters.close();

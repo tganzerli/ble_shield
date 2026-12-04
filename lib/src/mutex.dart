@@ -2,21 +2,73 @@ import 'dart:async';
 
 /// FIFO async lock. One instance per [BleShield] serializes every GATT
 /// operation of every device, connect included.
+///
+/// An operation may carry a `held` test, asked each time the lock is free and
+/// the operation is next in line. While it answers true the operation keeps
+/// its place in the queue and the ones behind it go first
+/// (`BleShieldClient.pauseGatt`). Without held operations the order is plain
+/// FIFO.
 class GattMutex {
-  Future<void> _tail = Future<void>.value();
-  int _waiting = 0;
+  final List<GattTicket> _queue = [];
+  bool _locked = false;
 
-  /// Operations holding or waiting for the lock.
-  int get pending => _waiting;
+  /// Operations holding or waiting for the lock, held ones included.
+  int get pending => _queue.length + (_locked ? 1 : 0);
 
-  Future<T> protect<T>(Future<T> Function() body) {
-    final previous = _tail;
-    final released = Completer<void>();
-    _tail = released.future;
-    _waiting++;
-    return previous.then((_) => body()).whenComplete(() {
-      _waiting--;
-      released.complete();
+  /// Runs [body] under the lock. [ticket] tells the caller when the lock is
+  /// handed to it ([GattTicket.granted], set synchronously, before [body]
+  /// runs) and lets it [withdraw] the operation while it waits.
+  Future<T> protect<T>(
+    Future<T> Function() body, {
+    bool Function()? held,
+    GattTicket? ticket,
+  }) {
+    final t = ticket ?? GattTicket();
+    t._held = held;
+    _queue.add(t);
+    _dispatch();
+    return t._turn.future.then((_) async {
+      try {
+        return await body();
+      } finally {
+        _locked = false;
+        _dispatch();
+      }
     });
   }
+
+  /// Takes a waiting operation out of the queue: its [protect] fails with
+  /// [error] and its body never runs. False when it already has the lock or
+  /// is not queued.
+  bool withdraw(GattTicket ticket, Object error) {
+    if (!_queue.remove(ticket)) return false;
+    ticket._turn.completeError(error);
+    return true;
+  }
+
+  /// Asks the held operations again. Call it when something they depend on
+  /// changed (a client resumed, a device changed owners).
+  void reevaluate() => _dispatch();
+
+  void _dispatch() {
+    if (_locked) return;
+    for (var i = 0; i < _queue.length; i++) {
+      final ticket = _queue[i];
+      if (ticket._held?.call() ?? false) continue;
+      _queue.removeAt(i);
+      _locked = true;
+      ticket.granted = true;
+      ticket._turn.complete();
+      return;
+    }
+  }
+}
+
+/// One operation's place in a [GattMutex].
+class GattTicket {
+  /// The lock was handed to this operation (its body may not have run yet).
+  bool granted = false;
+
+  bool Function()? _held;
+  final Completer<void> _turn = Completer<void>();
 }

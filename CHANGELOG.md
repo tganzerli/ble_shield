@@ -1,3 +1,26 @@
+## 0.6.0
+
+- Behaviour changes for named clients only (an app without `BleShield.client`
+  sees none): `BleShieldClient.connect` and `claim` now refuse, with
+  `ShieldErrorCode.notOwner`, a device the default client connected; and
+  `ShieldErrorCode.cancelled` is also thrown by a client's connect that
+  `pauseGatt(abortConnect: true)` aborted.
+- Added `BleShield.restartScan()`, which stops and starts the native scanner
+  for every client that scans without ending any session, so an app can
+  recover a scanner that stopped delivering while a named client scans. On
+  Android it waits within the 5-starts-per-30-seconds budget when a named
+  client scans.
+- Added `ShieldError.client`: for a failed scanner start, the name of the
+  client whose scan asked for it.
+- A named client's `connect` and `claim` now refuse, with
+  `ShieldErrorCode.notOwner`, a device the default client connected in this
+  session and has not disconnected, unless the client already owns it.
+- Added `BleShieldClient.pauseGatt({abortConnect})`, `resumeGatt()` and
+  `isGattPaused`: while a client is paused, its operations on the global GATT
+  lock wait, so the default client's go first. With `abortConnect: true`, the
+  client's connect holding the lock fails with `ShieldErrorCode.cancelled`.
+  Without named clients the lock is the same FIFO as before.
+
 ## 0.5.0
 
 - `ShieldErrorCode` gained `notOwner`; an exhaustive `switch` over it needs

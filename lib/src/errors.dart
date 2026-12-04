@@ -52,6 +52,10 @@ enum ShieldErrorCode {
   /// `BleShield.requestDevice`).
   cancelled,
 
+  /// A [BleShieldClient] acted on a device it does not own (e.g.
+  /// `BleShieldClient.disconnect` of a device another client connected).
+  notOwner,
+
   /// Anything else.
   unknown,
 }
@@ -68,7 +72,8 @@ class ShieldError implements Exception {
   final ShieldErrorCode code;
   final String message;
 
-  /// `android`, `apple` or `web` when the error came from the native layer.
+  /// `android`, `apple`, `windows`, `web`, or the name a registered platform
+  /// reports (e.g. `linux`), when the error came from the native layer.
   final String? platform;
 
   /// Native status (e.g. Android GATT status 133), when known.

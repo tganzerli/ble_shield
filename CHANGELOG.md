@@ -1,3 +1,39 @@
+## 0.5.0
+
+- `ShieldErrorCode` gained `notOwner`; an exhaustive `switch` over it needs
+  the new case.
+- Added `BleShield.client(name)`, which returns a `BleShieldClient`, so
+  independent modules of one app can share one `BleShield`. Each client has
+  its own scan (its own service filter, results and stop) over a single
+  native scan that uses the union of the filters, and on Android ble_shield
+  keeps restarts within 5 scanner starts per 30 seconds. `pauseScan` and
+  `resumeScan` let the app give one client priority. A client owns the
+  devices it connects: ownership is shared, only the last owner disconnects,
+  `disconnect` of a device the client does not own throws the new
+  `ShieldErrorCode.notOwner`, and `systemDevices`/`restoredDevices` return
+  only the client's own devices. Ownership can be persisted across launches
+  with a `DeviceOwnershipStore`. Without named clients nothing changes.
+- Linux (preview) through a separate package, `ble_shield_linux`, which an
+  app adds only if it targets Linux, so `ble_shield` itself still resolves no
+  `bluez` or `dbus`. It is not yet published. The README's *Platforms* table
+  has a Linux column, including `turnOn`.
+- Added `BleShieldPlatform.supportsEnableBluetooth` (default false). A platform
+  package that turns the adapter on by itself (for example Linux over BlueZ)
+  sets it, and `BleShield.turnOn()` then runs on that platform instead of
+  throwing `unsupported`. Android is unchanged.
+- Added `package:ble_shield/platform_interface.dart` and
+  `registerBleShieldPlatform`, so a separate package (for example a Linux
+  implementation) can provide the native platform from its `registerWith()`.
+  `ShieldError.platform` carries the name such a platform reports (e.g.
+  `linux`). `package:ble_shield/testing.dart` now re-exports the same surface.
+- Windows (preview): a C++/WinRT native layer, central role only, with no new
+  Dart dependency. Scan failures reach `scanErrors` and the negotiated MTU
+  reaches `mtu`, as on Android. It builds and its native unit tests pass in
+  CI, and it passed the hardware checklist once on a real Windows machine; it
+  stays a preview until more machines have run it. The first build needs
+  network access to fetch CppWinRT from NuGet. `ShieldError.platform` is
+  `windows` for its errors.
+
 ## 0.4.2
 
 - Fix: a characteristic value stream (and the scan, connection, pairing and

@@ -12,6 +12,7 @@ example/ios/.symlinks/
 example/ios/Flutter/ephemeral/
 example/macos/Pods/
 example/macos/Flutter/ephemeral/
+example/windows/flutter/ephemeral/
 .build/
 example/android/.gradle/
 example/android/local.properties

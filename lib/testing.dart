@@ -1,8 +1,7 @@
 /// Types for writing a fake native platform in tests, passed to
-/// `BleShield(platform: ...)`. Not part of the runtime API: it follows the
-/// vendored native layer and may change in any release.
+/// `BleShield(platform: ...)`. The same surface as
+/// `package:ble_shield/platform_interface.dart`, versioned with the public
+/// contract.
 library;
 
-export 'src/native/native.dart'
-    hide BleShieldNative, BleShieldNativeDarwinCentral;
-export 'src/platform.dart';
+export 'platform_interface.dart';

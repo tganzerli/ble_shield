@@ -1,9 +1,9 @@
 name: ble_shield
 description: >-
-  Defensive BLE central for Flutter (Android, iOS, macOS, Web): cached state,
-  aggregated scan, serialized GATT, connect timeouts, managed auto-reconnect,
-  typed errors.
-version: 0.4.2
+  Defensive BLE central for Flutter (Android, iOS, macOS, Windows, Web): cached
+  state, aggregated scan, serialized GATT, connect timeouts, managed
+  auto-reconnect, typed errors.
+version: 0.5.0
 homepage: https://github.com/tganzerli/ble_shield
 repository: https://github.com/tganzerli/ble_shield
 issue_tracker: https://github.com/tganzerli/ble_shield/issues
@@ -49,6 +49,8 @@ flutter:
       macos:
         pluginClass: BleShieldPlugin
         sharedDarwinSource: true
+      windows:
+        pluginClass: BleShieldPluginCApi
       web:
         pluginClass: BleShieldWeb
         fileName: src/web/ble_shield_web_plugin.dart

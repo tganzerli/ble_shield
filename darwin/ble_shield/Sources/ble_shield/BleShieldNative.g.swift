@@ -2059,9 +2059,11 @@ protocol BleShieldNativeCallbackChannelProtocol {
   func onPairStateChange(deviceId deviceIdArg: String, isPaired isPairedArg: Bool, isFailure isFailureArg: Bool, completion: @escaping (Result<Void, PigeonError>) -> Void)
   func onScanResult(result resultArg: BleShieldNativeScanResult, completion: @escaping (Result<Void, PigeonError>) -> Void)
   /// The platform scanner failed and the scan is no longer running (Android
-  /// `ScanCallback.onScanFailed`, or an exception starting the scan).
-  /// [errorCode] is the raw `ScanCallback.SCAN_FAILED_*` value. Not sent for
-  /// the `SCANNING_TOO_FREQUENTLY` the scanner throttle retries by itself.
+  /// `ScanCallback.onScanFailed`, or an exception starting the scan; Windows
+  /// when the advertisement watcher stops on its own with an error).
+  /// [errorCode] is the raw platform value: `ScanCallback.SCAN_FAILED_*` on
+  /// Android, `BluetoothError` on Windows. Not sent for the Android
+  /// `SCANNING_TOO_FREQUENTLY` the scanner throttle retries by itself.
   /// Apple has no scan-failure callback and never sends it.
   func onScanFailed(errorCode errorCodeArg: Int64, completion: @escaping (Result<Void, PigeonError>) -> Void)
   func onValueChanged(deviceId deviceIdArg: String, characteristicId characteristicIdArg: String, value valueArg: FlutterStandardTypedData, timestamp timestampArg: Int64?, completion: @escaping (Result<Void, PigeonError>) -> Void)
@@ -2076,7 +2078,8 @@ protocol BleShieldNativeCallbackChannelProtocol {
   /// requested or not: Android on every successful `onMtuChanged` (Android 14+
   /// negotiates on its own after connecting); Apple on connect, as
   /// `maximumWriteValueLength(.withoutResponse) + 3`, since it has no
-  /// negotiation callback.
+  /// negotiation callback; Windows on connect and on every
+  /// `GattSession.MaxPduSizeChanged` (the first value can still be 23).
   func onMtuChanged(deviceId deviceIdArg: String, mtu mtuArg: Int64, completion: @escaping (Result<Void, PigeonError>) -> Void)
 }
 class BleShieldNativeCallbackChannel: BleShieldNativeCallbackChannelProtocol {
@@ -2147,9 +2150,11 @@ class BleShieldNativeCallbackChannel: BleShieldNativeCallbackChannelProtocol {
     }
   }
   /// The platform scanner failed and the scan is no longer running (Android
-  /// `ScanCallback.onScanFailed`, or an exception starting the scan).
-  /// [errorCode] is the raw `ScanCallback.SCAN_FAILED_*` value. Not sent for
-  /// the `SCANNING_TOO_FREQUENTLY` the scanner throttle retries by itself.
+  /// `ScanCallback.onScanFailed`, or an exception starting the scan; Windows
+  /// when the advertisement watcher stops on its own with an error).
+  /// [errorCode] is the raw platform value: `ScanCallback.SCAN_FAILED_*` on
+  /// Android, `BluetoothError` on Windows. Not sent for the Android
+  /// `SCANNING_TOO_FREQUENTLY` the scanner throttle retries by itself.
   /// Apple has no scan-failure callback and never sends it.
   func onScanFailed(errorCode errorCodeArg: Int64, completion: @escaping (Result<Void, PigeonError>) -> Void) {
     let channelName: String = "dev.flutter.pigeon.ble_shield.BleShieldNativeCallbackChannel.onScanFailed\(messageChannelSuffix)"
@@ -2232,7 +2237,8 @@ class BleShieldNativeCallbackChannel: BleShieldNativeCallbackChannelProtocol {
   /// requested or not: Android on every successful `onMtuChanged` (Android 14+
   /// negotiates on its own after connecting); Apple on connect, as
   /// `maximumWriteValueLength(.withoutResponse) + 3`, since it has no
-  /// negotiation callback.
+  /// negotiation callback; Windows on connect and on every
+  /// `GattSession.MaxPduSizeChanged` (the first value can still be 23).
   func onMtuChanged(deviceId deviceIdArg: String, mtu mtuArg: Int64, completion: @escaping (Result<Void, PigeonError>) -> Void) {
     let channelName: String = "dev.flutter.pigeon.ble_shield.BleShieldNativeCallbackChannel.onMtuChanged\(messageChannelSuffix)"
     let channel = FlutterBasicMessageChannel(name: channelName, binaryMessenger: binaryMessenger, codec: codec)

@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
+
+import 'package:meta/meta.dart';
 import 'package:ble_shield/src/native/utils/cache_handler.dart';
 import 'package:ble_shield/src/native/utils/device_id.dart';
 import 'package:ble_shield/src/native/utils/scan_deduplicator.dart';
@@ -7,6 +9,13 @@ import 'package:ble_shield/src/native/utils/ble_shield_native_stream_controller.
 import 'package:ble_shield/src/native/utils/universal_logger.dart';
 import 'package:ble_shield/src/native/native.dart';
 
+/// A native BLE platform: the Pigeon channel in apps, Web Bluetooth on the web,
+/// or an implementation from another package registered with
+/// `registerBleShieldPlatform` (`package:ble_shield/platform_interface.dart`).
+///
+/// Extend this class; do not implement it. The base class holds the stream
+/// state the engine reads, and an implementation pushes events into it through
+/// the `update*` methods.
 abstract class BleShieldNativePlatform {
   // Do not use these directly to push updates
   OnScanResult? onScanResultUpdate;
@@ -39,6 +48,7 @@ abstract class BleShieldNativePlatform {
 
   final _scanStreamController = BleShieldNativeStreamController<BleDevice>();
 
+  @internal
   final bleConnectionChangeStreamController =
       BleShieldNativeStreamController<BleConnectionChange>();
 
@@ -163,6 +173,17 @@ abstract class BleShieldNativePlatform {
       UniversalLogger.setLogLevel(logLevel);
 
   bool receivesAdvertisements(String deviceId) => true;
+
+  /// Name attached to `ShieldError.platform` for errors from this platform,
+  /// e.g. `linux`. `null` keeps the name ble_shield derives from the target
+  /// platform (`android`, `apple`, `windows` or `web`).
+  String? get platformName => null;
+
+  /// Whether [enableBluetooth] turns the adapter on by itself, with no
+  /// foreground Activity or user prompt (e.g. BlueZ on Linux). When true,
+  /// `BleShield.turnOn` is allowed on this platform; Android is always allowed
+  /// and does not need it. Defaults to false.
+  bool get supportsEnableBluetooth => false;
 
   /// Streams
   Stream<BleDevice> get scanStream => _scanStreamController.stream;

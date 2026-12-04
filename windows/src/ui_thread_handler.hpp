@@ -1,0 +1,94 @@
+#pragma once
+
+#include <windows.h>
+
+#include <flutter/plugin_registrar_windows.h>
+
+#include <algorithm>
+#include <atomic>
+#include <functional>
+#include <list>
+#include <mutex>
+#include <optional>
+
+class BleShieldNativeUiThreadHandler {
+public:
+  explicit BleShieldNativeUiThreadHandler(
+      flutter::PluginRegistrarWindows *registrar)
+      : registrar_(registrar) {
+    windowProcId_ = registrar_->RegisterTopLevelWindowProcDelegate(
+        [this](HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+          return HandleWindowMessage(hwnd, message, wparam, lparam);
+        });
+  }
+
+  ~BleShieldNativeUiThreadHandler() { Shutdown(); }
+
+  BleShieldNativeUiThreadHandler(const BleShieldNativeUiThreadHandler &) = delete;
+  BleShieldNativeUiThreadHandler &operator=(const BleShieldNativeUiThreadHandler &) =
+      delete;
+
+  void Post(std::function<void()> &&func) {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (!accepting_) {
+        return;
+      }
+      queuedFuncs_.emplace_back(std::move(func));
+    }
+    Notify();
+  }
+
+  void Shutdown() {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (!accepting_) {
+        return;
+      }
+      accepting_ = false;
+      queuedFuncs_.clear();
+    }
+    registrar_->UnregisterTopLevelWindowProcDelegate(windowProcId_);
+  }
+
+private:
+  static const UINT kWmCallQueuedFunctions = WM_APP + 0x1d7;
+
+  void Notify() {
+    const HWND window = hwnd_.load();
+    if (window != nullptr) {
+      PostMessage(window, kWmCallQueuedFunctions, 0,
+                  reinterpret_cast<LPARAM>(this));
+    }
+  }
+
+  std::optional<LRESULT> HandleWindowMessage(HWND hwnd, UINT message,
+                                             WPARAM wparam, LPARAM lparam) {
+    if (hwnd_ == 0) {
+      hwnd_ = hwnd;
+      Notify();  // Make sure queued functions are processed
+    }
+    if (message == kWmCallQueuedFunctions &&
+        lparam == reinterpret_cast<LPARAM>(this)) {
+      std::list<std::function<void()>> queuedFuncs;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!accepting_) {
+          return std::nullopt;
+        }
+        std::swap(queuedFuncs_, queuedFuncs);
+      }
+      for (auto &func : queuedFuncs) {
+        func();
+      }
+    }
+    return std::nullopt;
+  }
+
+  flutter::PluginRegistrarWindows *registrar_;
+  int windowProcId_ = 0;
+  std::atomic<HWND> hwnd_{nullptr};
+  std::list<std::function<void()>> queuedFuncs_;
+  std::mutex mutex_;
+  bool accepting_ = true;
+};

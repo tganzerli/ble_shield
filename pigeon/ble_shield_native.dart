@@ -11,6 +11,9 @@ import 'package:pigeon/pigeon.dart';
     swiftOut: 'darwin/ble_shield/Sources/ble_shield/BleShieldNative.g.swift',
     kotlinOptions: KotlinOptions(package: 'io.github.tganzerli.ble_shield'),
     swiftOptions: SwiftOptions(),
+    cppOptions: CppOptions(namespace: 'ble_shield'),
+    cppHeaderOut: 'windows/src/generated/ble_shield.g.h',
+    cppSourceOut: 'windows/src/generated/ble_shield.g.cpp',
     debugGenerators: true,
   ),
 )
@@ -527,9 +530,11 @@ abstract class BleShieldNativeCallbackChannel {
   void onScanResult(BleShieldNativeScanResult result);
 
   /// The platform scanner failed and the scan is no longer running (Android
-  /// `ScanCallback.onScanFailed`, or an exception starting the scan).
-  /// [errorCode] is the raw `ScanCallback.SCAN_FAILED_*` value. Not sent for
-  /// the `SCANNING_TOO_FREQUENTLY` the scanner throttle retries by itself.
+  /// `ScanCallback.onScanFailed`, or an exception starting the scan; Windows
+  /// when the advertisement watcher stops on its own with an error).
+  /// [errorCode] is the raw platform value: `ScanCallback.SCAN_FAILED_*` on
+  /// Android, `BluetoothError` on Windows. Not sent for the Android
+  /// `SCANNING_TOO_FREQUENTLY` the scanner throttle retries by itself.
   /// Apple has no scan-failure callback and never sends it.
   @asyncCallback
   void onScanFailed(int errorCode);
@@ -563,7 +568,8 @@ abstract class BleShieldNativeCallbackChannel {
   /// requested or not: Android on every successful `onMtuChanged` (Android 14+
   /// negotiates on its own after connecting); Apple on connect, as
   /// `maximumWriteValueLength(.withoutResponse) + 3`, since it has no
-  /// negotiation callback.
+  /// negotiation callback; Windows on connect and on every
+  /// `GattSession.MaxPduSizeChanged` (the first value can still be 23).
   @asyncCallback
   void onMtuChanged(String deviceId, int mtu);
 }

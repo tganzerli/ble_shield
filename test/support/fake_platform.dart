@@ -57,6 +57,10 @@ class FakeBlePlatform extends BleShieldPlatform {
   ScanFilter? lastScanFilter;
   PlatformConfig? lastScanConfig;
 
+  /// Every native start's filter and config, in order.
+  final List<ScanFilter?> scanFilters = [];
+  final List<PlatformConfig?> scanConfigs = [];
+
   int get startScanCount => calls.where((c) => c == 'startScan').length;
   int get stopScanCount => calls.where((c) => c == 'stopScan').length;
 
@@ -68,6 +72,8 @@ class FakeBlePlatform extends BleShieldPlatform {
     calls.add('startScan');
     lastScanFilter = scanFilter;
     lastScanConfig = platformConfig;
+    scanFilters.add(scanFilter);
+    scanConfigs.add(platformConfig);
     if (startScanDelay > Duration.zero) await Future.delayed(startScanDelay);
     final error = startScanError;
     if (error != null) throw error;

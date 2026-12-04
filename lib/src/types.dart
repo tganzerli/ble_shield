@@ -138,6 +138,34 @@ class InMemoryRestoredIdStore implements RestoredIdStore {
   Future<void> save(Set<String> ids) async => _ids = {...ids};
 }
 
+/// Persistence for which named clients own which devices
+/// ([BleShield.client]), so restored peripherals can be handed back to their
+/// client after a relaunch.
+///
+/// The map goes from a device id to the names of its owning clients. The
+/// default [InMemoryDeviceOwnershipStore] forgets everything when the process
+/// dies; apps that need ownership across launches implement this over their
+/// own storage, like [RestoredIdStore].
+abstract interface class DeviceOwnershipStore {
+  Future<Map<String, Set<String>>> load();
+  Future<void> save(Map<String, Set<String>> owners);
+}
+
+/// Default [DeviceOwnershipStore]: process memory only.
+class InMemoryDeviceOwnershipStore implements DeviceOwnershipStore {
+  Map<String, Set<String>> _owners = {};
+
+  @override
+  Future<Map<String, Set<String>>> load() async => {
+        for (final e in _owners.entries) e.key: {...e.value}
+      };
+
+  @override
+  Future<void> save(Map<String, Set<String>> owners) async => _owners = {
+        for (final e in owners.entries) e.key: {...e.value}
+      };
+}
+
 /// Opts the engine into iOS central state restoration. The default calls
 /// `BleShieldNativeDarwinCentral.configureRestoration`.
 typedef RestorationConfigurator = Future<bool> Function(String identifier);

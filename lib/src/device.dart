@@ -39,7 +39,8 @@ class ShieldDevice {
 
   /// ATT MTU of the current connection, as the platform reported it: Android
   /// on every negotiation (Android 14+ negotiates on its own after
-  /// connecting), Apple on connect. `null` until the platform reports one,
+  /// connecting), Apple on connect, Windows on connect and on every change
+  /// (the first value can still be 23). `null` until the platform reports one,
   /// and again after a disconnection. A link the OS already had may keep an
   /// MTU that was never reported to this process.
   int? get mtuNow => _mtu.value;
@@ -211,6 +212,8 @@ class ShieldDevice {
     }
     if (isConnected && !_needsOwnConnect) return;
     _connecting = true;
+    final done = Completer<void>();
+    _connectFuture = done.future;
     final generation = _connectGeneration;
     try {
       _shield._start();
@@ -226,8 +229,15 @@ class ShieldDevice {
       });
     } finally {
       _connecting = false;
+      _connectFuture = null;
+      done.complete();
     }
   }
+
+  /// Completes (never with an error) when the running [connect] ends; null
+  /// when none runs. Lets a second client wait for it instead of failing with
+  /// [ShieldErrorCode.connectInProgress].
+  Future<void>? _connectFuture;
 
   /// Native connect; caller holds the GATT lock.
   Future<void> _connectLocked(Duration timeout, int generation) async {

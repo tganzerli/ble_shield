@@ -1,6 +1,6 @@
 # ble_shield
 
-A defensive BLE central plugin for Flutter (Android, iOS, macOS and Web). It ships
+A defensive BLE central plugin for Flutter (Android, iOS, macOS, Windows and Web). It ships
 its own native layer, derived from
 [universal_ble](https://pub.dev/packages/universal_ble) 3.2.0 (see
 *Third-party code*), and adds the things a long-running BLE app needs and a
@@ -9,7 +9,7 @@ plain plugin leaves to the caller:
 - adapter and connection state cached in Dart, replayed to every subscriber;
 - an aggregated scan list (one entry per device) with `removeIfGone`, a scan
   state that ble_shield keeps itself, and native scanner failures reported
-  (Android) instead of a scan that silently stops;
+  (Android, Windows) instead of a scan that silently stops;
 - one GATT client per device on Android, even across auto-reconnects;
 - every GATT operation of every device serialized by one lock, `connect`
   included;
@@ -84,6 +84,16 @@ Declare what the platform needs:
   <true/>
   ```
 
+- **Windows**: nothing to declare. The build downloads `nuget.exe` (if it is
+  not on `PATH`) and the `Microsoft.Windows.CppWinRT` package from NuGet, so
+  the first build needs network access. Windows 10 or later with a Bluetooth
+  LE adapter.
+
+- **Linux** (`ble_shield_linux`): nothing to declare in the app. The machine
+  needs BlueZ (`bluetoothd`) running and a Bluetooth LE adapter. `turnOn()`
+  powers the adapter through BlueZ; when polkit or rfkill refuse it, it throws
+  `adapterOff`.
+
 - **Web**: nothing to declare. Web Bluetooth needs a secure context (HTTPS, or
   `localhost` during development, which `flutter run -d chrome` uses) and a
   browser that ships it: Chromium-based browsers (Chrome, Edge, Opera) on
@@ -123,19 +133,48 @@ All options are constructor parameters of `BleShield`:
 | `BleShield({...})` | Makes no plugin call. Safe in eager dependency injectors. |
 | `adapterStateNow`, `adapterState` | Cached `AdapterState` (`unknown`, `resetting`, `unsupported`, `unauthorized`, `off`, `on`); the stream replays the current value. On a new engine its first event waits for the platform's first answer (up to `adapterStateTimeout`, 3 s), so it never starts with a transient `unknown`. |
 | `isSupported({wait})` | False only when the platform reports no BLE. |
-| `turnOn()` | Android with an Activity only. Throws `unsupported` on Apple or with `canTurnOn: false`, `operationTimeout` after `turnOnTimeout`. Never hangs. |
+| `turnOn()` | Android with an Activity, or a platform package that turns the adapter on by itself (`supportsEnableBluetooth`). Throws `unsupported` elsewhere or with `canTurnOn: false`, `adapterOff` when declined, `operationTimeout` after `turnOnTimeout`. Never hangs. |
 | `startScan({withServices, mode, removeIfGone})` | Throws `unsupported` on the web (use `requestDevice`). Throws `scanAlreadyStarted` during a scan. Start failures are thrown and also emitted on `scanErrors`, and the native scan is stopped. `mode` (`lowPower` by default, `balanced`, `lowLatency`) applies to Android only. |
 | `stopScan()` | Idempotent, always sent to the native scanner, never throws. |
 | `requestDevice({withServices, optionalServices, optionalManufacturerData})` | Web only: opens the browser's Bluetooth chooser and returns the picked device as a `ScanResult` (`rssi` -127); connect it with `device(result.remoteId)`. Call it from a user gesture and list every service you will use (`withServices` also filters the chooser). Throws `cancelled` when the user dismisses the chooser, `unauthorized` without a user gesture, `deviceNotFound`, and `unsupported` on other platforms, in browsers without Web Bluetooth and outside a secure context. Does not touch the scan. |
 | `isScanningNow`, `isScanning` | Scan state kept by ble_shield, not a native flag. |
 | `scanResults` | Aggregated `List<ScanResult>`, re-emitted on every advertisement. |
-| `scanErrors` | Start failures, native scanner failures (Android `onScanFailed`, which also end the scan), adapter turning off mid-scan, and the opt-in `scanWatchdog` warning (off by default; it only warns and never ends the scan). |
+| `scanErrors` | Start failures, native scanner failures (Android `onScanFailed`, the Windows watcher stopping with an error; both also end the scan), adapter turning off mid-scan, and the opt-in `scanWatchdog` warning (off by default; it only warns and never ends the scan). |
 | `systemDevices({required withServices})` | Devices connected at OS level. Call `connect()` on them to attach this engine's GATT client. |
-| `device(remoteId)` | Same `ShieldDevice` per id until it is disposed. Case-insensitive on Android and Apple; verbatim on the web. |
+| `device(remoteId)` | Same `ShieldDevice` per id until it is disposed. Case-insensitive on Android, Windows, Linux and Apple; verbatim on the web. |
 | `configureRestoration(id)` | iOS state restoration, see below. |
 | `restoredIds`, `restoredDevices()`, `forgetRestoredId(id)` | Peripherals the OS reported connected without a connect from ble_shield. |
 | `setNativeLogLevel(level)` | Logs of the native layer, see *Diagnostics*. |
 | `dispose()` | Stops listening. |
+
+### Several clients in one app
+
+When independent modules of one app need BLE, give each one a client of the
+same `BleShield` instead of creating several instances (one instance per
+engine: the native callbacks are shared).
+
+```dart
+final heartRate = shield.client('heart_rate');
+await heartRate.startScan(withServices: ['180d']);
+heartRate.scanResults.listen(show);          // only its own matches
+final strap = await heartRate.connect(id);   // heartRate owns it
+await heartRate.disconnect(id);              // the last owner disconnects
+```
+
+| Member | Behaviour |
+|---|---|
+| `shield.client(name)`, `shield.clients` | The same client per name until its `dispose()`. The rest of the `BleShield` API is the default client, unchanged. |
+| `startScan`, `stopScan`, `scanResults`, `isScanning`, `scanErrors` | The client's own scan. ble_shield runs one native scan with the union of every client's filter and filters each client's results; a stop ends only that client's scan. On Android a client's `startScan` may wait (up to about 32 s) so that the scanner never starts more than 5 times in 30 s. A native scanner failure ends every client's scan. |
+| `pauseScan()`, `resumeScan()` | Take the client out of the native scan and back, keeping its session: the hook for an app's priority policy (for example during a firmware update). |
+| `connect(id)`, `disconnect(id)` | The client becomes an owner. Ownership is shared: a second client's `connect` makes no native call, and the link stays until the last owner disconnects. `disconnect` of a device the client does not own throws `notOwner`. |
+| `claim(id)`, `owns(id)`, `ownedIds` | Adopt a restored or system device without connecting; query ownership. |
+| `systemDevices`, `restoredDevices` | Only the client's own devices. A restored device no client owns is returned by `shield.restoredDevices()` only. |
+| `dispose()` | Ends the scan, gives up ownership and disconnects the devices the client was the last owner of. |
+
+Ownership survives link losses. Pass a `DeviceOwnershipStore` to
+`BleShield(ownershipStore: ...)` to keep it across launches, so restored
+peripherals go back to their client. `ShieldDevice` objects are shared:
+disconnect through the client to keep the ownership checks.
 
 ### `ShieldDevice`
 
@@ -166,7 +205,7 @@ All options are constructor parameters of `BleShield`:
 
 | Field | Content |
 |---|---|
-| `remoteId` | Lower-case id: MAC address on Android, CoreBluetooth UUID on Apple. |
+| `remoteId` | Lower-case id: MAC address on Android, Windows and Linux, CoreBluetooth UUID on Apple. |
 | `name` | Name reported for the advertisement, empty if none. |
 | `rssi` | Signal strength; -127 when the platform reported none. |
 | `connectable` | `true` unless the platform said otherwise. |
@@ -183,8 +222,8 @@ be idempotent.
 
 All UUIDs are accepted as 16, 32 or 128 bits and emitted as canonical 128-bit
 lower-case strings; `canonicalUuid(uuid)` gives the same form for your own
-constants. Remote ids are emitted in lower case on Android (MAC) and Apple
-(CoreBluetooth UUID), and accepted in any case. On the web they are the
+constants. Remote ids are emitted in lower case on Android, Windows and Linux (MAC)
+and Apple (CoreBluetooth UUID), and accepted in any case. On the web they are the
 browser's opaque, case-sensitive tokens, emitted and matched verbatim: keep
 them as they come.
 
@@ -195,9 +234,10 @@ code is one of `adapterOff`, `notConnected`, `deviceNotFound`,
 `connectInProgress`, `connectTimeout`, `connectFailed`, `scanAlreadyStarted`,
 `scanFailed`, `characteristicNotFound`, `operationTimeout`, `gattFailed`,
 `unsupported`, `unauthorized`, `invalidArgument`, `cancelled` (the user
-dismissed the browser's chooser) or `unknown`. A `switch` over the code
+dismissed the browser's chooser), `notOwner` (a client disconnected a device
+it does not own) or `unknown`. A `switch` over the code
 should keep a default branch: codes are added in minor versions. `platform`
-is `android`, `apple` or `web`. No raw plugin
+is `android`, `apple`, `windows` or `web`. No raw plugin
 exception escapes. Asynchronous failures go to `scanErrors` and
 `reconnectEvents`; nothing goes to the zone.
 
@@ -335,19 +375,30 @@ background one):
 
 ## Platforms
 
-Android (`minSdk` 21), iOS (13.1), macOS (10.15) and Web (browsers with Web
-Bluetooth, see *Permissions*). iOS and macOS share the Darwin sources.
+Android (`minSdk` 21), iOS (13.1), macOS (10.15), Windows (10+, C++/WinRT)
+and Web (browsers with Web Bluetooth, see *Permissions*). iOS and macOS share
+the Darwin sources.
 
-| | Android | iOS | macOS | Web |
-|---|---|---|---|---|
-| Scan (`startScan`) | ✓ | ✓ | ✓ | — (`requestDevice`) |
-| Browser chooser (`requestDevice`) | — | — | — | ✓ |
-| Connect, GATT, notifications | ✓ | ✓ | ✓ | ✓ |
-| `systemDevices` | ✓ | ✓ | ✓ | — |
-| `mtu` | ✓ | ✓ | ✓ | — |
-| `connectionParameters` | 8.0+ | — | — | — |
-| `turnOn` | ✓ | — | — | — |
-| State restoration (`configureRestoration`) | — | ✓ (opt-in) | — | — |
+**Windows status:** the plugin builds and its native unit tests pass in CI on
+every change, and it passed the full hardware checklist once on a real Windows
+machine. It stays a preview until more devices and machines have run it.
+
+**Linux** comes from a separate package, `ble_shield_linux` (BlueZ over
+D-Bus), which an app adds next to `ble_shield` only if it targets Linux, so
+other apps never resolve `bluez` or `dbus`. It is a preview: its tests run
+against an in-memory BlueZ and its example builds in CI, but it has not yet
+been validated on hardware nor published on pub.dev.
+
+| | Android | iOS | macOS | Windows | Web | Linux (`ble_shield_linux`) |
+|---|---|---|---|---|---|---|
+| Scan (`startScan`) | ✓ | ✓ | ✓ | ✓ | — (`requestDevice`) | ✓ |
+| Browser chooser (`requestDevice`) | — | — | — | — | ✓ | — |
+| Connect, GATT, notifications | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `systemDevices` | ✓ | ✓ | ✓ | ✓ | — | ✓ |
+| `mtu` | ✓ | ✓ | ✓ | ✓ | — | ✓ |
+| `connectionParameters` | 8.0+ | — | — | — | — | — |
+| `turnOn` | ✓ | — | — | — | — | ✓ |
+| State restoration (`configureRestoration`) | — | ✓ (opt-in) | — | — | — | — |
 
 Where a feature is missing, `turnOn`, `startScan` (web), `requestDevice`
 (outside the web) and `systemDevices` (web) throw `ShieldErrorCode.unsupported`,
@@ -369,12 +420,51 @@ may add a dependency that clashes with common Linux or web packages
 | Android | Available since 0.2.0 |
 | iOS | Available since 0.2.0 |
 | macOS | Available since 0.3.0 |
-| Windows | Planned: C++/WinRT native code, no new Dart dependency |
+| Windows | Preview since 0.5.0: C++/WinRT native code, no new Dart dependency; builds in CI and passed one hardware check |
 | Web | Available since 0.4.0: Web Bluetooth through `dart:js_interop`, with the browser's device chooser (`requestDevice`) in place of a free scan |
-| Linux | Planned: a separate, optional package, so apps that do not target Linux never resolve `bluez` or `dbus` |
+| Linux | Preview (unreleased): the separate, optional `ble_shield_linux` package over BlueZ, so apps that do not target Linux never resolve `bluez` or `dbus`; tests and example build in CI, hardware validation and pub.dev release pending |
 
 When this rollout is complete, ble_shield moves to **1.0.0**. No dates are
 promised.
+
+### Implementing a platform in another package
+
+A platform ble_shield does not ship (such as Linux) can live in its own
+package, which apps add only if they target it. The package declares itself an
+implementation of ble_shield and registers its platform before the app runs:
+
+```yaml
+# pubspec.yaml of the implementation package
+flutter:
+  plugin:
+    implements: ble_shield
+    platforms:
+      linux:
+        dartPluginClass: BleShieldLinux
+```
+
+```dart
+import 'package:ble_shield/platform_interface.dart';
+
+class BleShieldLinux extends BleShieldPlatform {
+  static void registerWith() => registerBleShieldPlatform(BleShieldLinux());
+
+  @override
+  String? get platformName => 'linux'; // shown in ShieldError.platform
+
+  @override
+  bool get supportsEnableBluetooth => true; // enables BleShield.turnOn()
+
+  // ... the abstract members, pushing events through the update* methods.
+}
+```
+
+Extend `BleShieldPlatform`; do not implement it, because the base class holds
+the stream state the engine reads. Override `supportsEnableBluetooth` only if
+`enableBluetooth` turns the adapter on without a user prompt; `turnOn()` then
+runs on that platform, and a `false` from `enableBluetooth` becomes
+`adapterOff`. `platform_interface.dart` is part of the
+versioned public contract.
 
 ## Testing
 
@@ -391,7 +481,7 @@ the radios. The native layer's own tests live in `test/native/` (Dart) and
 
 ## Third-party code
 
-The native layer (`android/`, `darwin/`, `pigeon/`, `lib/src/native/`,
+The native layer (`android/`, `darwin/`, `windows/`, `pigeon/`, `lib/src/native/`,
 `test/native/`) is derived from universal_ble 3.2.0, Copyright (c) 2024,
 Navideck Labs OÜ, distributed under the BSD 3-Clause License. Its notice is in
 [NOTICE](NOTICE) and the full licence in

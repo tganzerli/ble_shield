@@ -12,6 +12,7 @@ import 'types.dart';
 import 'uuid.dart';
 import 'value_stream.dart';
 
+part 'client.dart';
 part 'device.dart';
 part 'gatt.dart';
 
@@ -35,19 +36,22 @@ class BleShield {
     this.adapterStateTimeout = const Duration(seconds: 3),
     RestorationConfigurator? restorationConfigurator,
     RestoredIdStore? restoredIdStore,
+    DeviceOwnershipStore? ownershipStore,
   })  : _platformOverride = platform,
         _targetPlatformOverride = targetPlatform,
         _configurator = restorationConfigurator,
-        _restoredStore = restoredIdStore ?? InMemoryRestoredIdStore();
+        _restoredStore = restoredIdStore ?? InMemoryRestoredIdStore(),
+        _ownershipStore = ownershipStore ?? InMemoryDeviceOwnershipStore();
 
   final BleShieldPlatform? _platformOverride;
   final TargetPlatform? _targetPlatformOverride;
   final RestorationConfigurator? _configurator;
   final RestoredIdStore _restoredStore;
+  final DeviceOwnershipStore _ownershipStore;
 
-  /// False in engines without a foreground Activity (e.g. an Android
-  /// background service): [turnOn] then fails at once with
-  /// [ShieldErrorCode.unsupported] instead of waiting for [turnOnTimeout].
+  /// False makes [turnOn] fail at once with [ShieldErrorCode.unsupported]
+  /// instead of waiting for [turnOnTimeout]: for engines without a foreground
+  /// Activity (e.g. an Android background service).
   final bool canTurnOn;
 
   /// Upper bound for [turnOn]. The native layer's `enableBluetooth` never
@@ -63,9 +67,10 @@ class BleShield {
   /// whether to restart. `null` (the default) disables it.
   ///
   /// A real scanner failure does not depend on it: Android's
-  /// `ScanCallback.onScanFailed` (and a failure starting the scan) ends the
-  /// session and reports [ShieldErrorCode.scanFailed] with the platform code
-  /// in [ShieldError.nativeCode]. Apple has no scan-failure callback.
+  /// `ScanCallback.onScanFailed` (and a failure starting the scan), or the
+  /// Windows advertisement watcher stopping with an error, ends the session
+  /// and reports [ShieldErrorCode.scanFailed] with the platform code in
+  /// [ShieldError.nativeCode]. Apple has no scan-failure callback.
   final Duration? scanWatchdog;
 
   /// Android: close GATT clients when this engine detaches, so a dead engine
@@ -98,17 +103,34 @@ class BleShield {
 
   bool get _isIOS => !kIsWeb && _target == TargetPlatform.iOS;
 
-  /// `android` | `apple` | `web` | null, attached to native errors.
-  String? get _platformName => switch (_target) {
-        _ when kIsWeb && _targetPlatformOverride == null => 'web',
-        TargetPlatform.android => 'android',
-        TargetPlatform.iOS || TargetPlatform.macOS => 'apple',
-        _ => null,
-      };
+  /// The name the platform reports (e.g. `linux` from a registered one), else
+  /// `android` | `apple` | `windows` | `web` | null, attached to native errors.
+  String? get _platformName {
+    final override = _platformOverride;
+    final reported =
+        override != null ? override.platformName : BleShieldNative.platformName;
+    return reported ??
+        switch (_target) {
+          _ when kIsWeb && _targetPlatformOverride == null => 'web',
+          TargetPlatform.android => 'android',
+          TargetPlatform.iOS || TargetPlatform.macOS => 'apple',
+          TargetPlatform.windows => 'windows',
+          _ => null,
+        };
+  }
+
+  /// A registered platform that turns the adapter on by itself (e.g. Linux).
+  bool get _platformEnablesBluetooth {
+    final override = _platformOverride;
+    return override != null
+        ? override.supportsEnableBluetooth
+        : BleShieldNative.supportsEnableBluetooth;
+  }
 
   /// The form ble_shield emits and keys device ids by: lower case for the
-  /// case-insensitive addresses of Android (MAC) and Apple (CoreBluetooth
-  /// UUID), verbatim for the opaque, case-sensitive ids of Web Bluetooth.
+  /// case-insensitive addresses of Android and Windows (MAC) and Apple
+  /// (CoreBluetooth UUID), verbatim for the opaque, case-sensitive ids of Web
+  /// Bluetooth.
   /// Follows this engine's platform without installing it, so a call that
   /// only reads ids (e.g. [forgetRestoredId]) takes no native callback slot.
   /// The native layer keys by its single static platform, so engines with
@@ -260,11 +282,15 @@ class BleShield {
   /// [RestoredIdStore]), each with its current connection state queried from
   /// the platform. A disconnected one is returned too: turn
   /// [ShieldDevice.setAutoReconnect] on to bring it back.
-  Future<List<ShieldDevice>> restoredDevices() async {
+  Future<List<ShieldDevice>> restoredDevices() => _restoredDevices();
+
+  Future<List<ShieldDevice>> _restoredDevices(
+      [bool Function(String id)? where]) async {
     _start();
     await _loadRestored();
     final result = <ShieldDevice>[];
     for (final id in _restored.toList()) {
+      if (where != null && !where(id)) continue;
       final device = this.device(id);
       var connected = device.isConnected;
       if (!connected) {
@@ -397,7 +423,7 @@ class BleShield {
     }
     // `unknown` is the manager's start-up state on Apple, not a loss.
     final lost = state != AdapterState.on && state != AdapterState.unknown;
-    if (lost && _scanning.value) {
+    if (lost && _anyLeaseActive) {
       _failScan(ShieldError(
         ShieldErrorCode.adapterOff,
         'adapter left "on" (${state.name}) during scan',
@@ -450,23 +476,25 @@ class BleShield {
     return state != AdapterState.unsupported;
   }
 
-  /// Asks the OS to turn Bluetooth on (Android with an Activity only).
+  /// Asks the OS to turn Bluetooth on: Android with an Activity, and a
+  /// registered platform that reports
+  /// `BleShieldPlatform.supportsEnableBluetooth` (e.g. Linux over BlueZ).
   ///
-  /// Throws [ShieldErrorCode.unsupported] on Apple and when [canTurnOn] is
-  /// false, [ShieldErrorCode.operationTimeout] when the OS does not answer
-  /// within [turnOnTimeout], and [ShieldErrorCode.adapterOff] when the user
-  /// declines. Never hangs.
+  /// Throws [ShieldErrorCode.unsupported] on Apple, Windows, Web and when
+  /// [canTurnOn] is false, [ShieldErrorCode.operationTimeout] when the OS
+  /// does not answer within [turnOnTimeout], and [ShieldErrorCode.adapterOff]
+  /// when the user or the OS declines. Never hangs.
   Future<void> turnOn() async {
-    if (!_isAndroid) {
+    if (!_isAndroid && !_platformEnablesBluetooth) {
       throw const ShieldError(
         ShieldErrorCode.unsupported,
-        'turnOn is only available on Android',
+        'turnOn is not available on this platform',
       );
     }
     if (!canTurnOn) {
       throw const ShieldError(
         ShieldErrorCode.unsupported,
-        'turnOn needs a foreground Activity (canTurnOn is false)',
+        'turnOn is disabled for this instance (canTurnOn is false)',
       );
     }
     _start();
@@ -500,11 +528,49 @@ class BleShield {
   final StreamController<ShieldError> _scanErrors =
       StreamController<ShieldError>.broadcast();
   StreamSubscription<BleDevice>? _scanSub;
-  bool _scanStarting = false;
   ShieldError? _pendingScanFailure;
-  Duration? _removeIfGone;
   Timer? _watchdogTimer;
-  Timer? _pruneTimer;
+
+  /// The lease behind [startScan]/[stopScan] (the implicit default client).
+  /// It reuses the fields above, so a single client behaves as before.
+  late final _ScanLease _defaultLease = _ScanLease(
+    null,
+    scanning: _scanning,
+    results: _results,
+    seen: _seen,
+    errors: _scanErrors,
+  );
+
+  // The one native scan every lease shares.
+  bool _nativeRunning = false;
+  bool _nativeStarting = false;
+  Set<String> _nativeServices = const {};
+  ScanMode _nativeMode = ScanMode.lowPower;
+
+  /// Times of the recent native starts, for the Android start budget.
+  final List<DateTime> _nativeStarts = [];
+
+  /// Android refuses more than this many scanner starts per [_startWindow];
+  /// the native SafeScanner then delays the start silently.
+  static const _startsPerWindow = 5;
+  static const _startWindow = Duration(seconds: 30);
+  static const _startMargin = Duration(seconds: 2);
+
+  Future<void>? _scanTail;
+
+  Iterable<_ScanLease> get _leases sync* {
+    yield _defaultLease;
+    for (final c in _clients.values) {
+      yield c._lease;
+    }
+  }
+
+  /// Any lease whose session is running (started, not stopped or failed).
+  bool get _anyLeaseActive => _leases.any((l) => l.active);
+
+  /// A named client's lease wants the native scan (starting or active, not
+  /// paused). Only then do the start budget and the shared stop apply.
+  bool get _namedWantsScan => _clients.values.any((c) => c._lease.wants);
 
   /// Scan state kept by ble_shield and reconciled with the native scanner: it
   /// turns false on [stopScan], on a start failure, on a native scanner
@@ -522,7 +588,8 @@ class BleShield {
 
   /// Asynchronous scan failures: start failures, native scanner
   /// failures, [scanWatchdog] warnings and the adapter turning off mid-scan.
-  /// Never delivered through [scanResults].
+  /// Never delivered through [scanResults]. The native scanner is shared, so
+  /// this carries the failures caused by any client's scan.
   Stream<ShieldError> get scanErrors => _scanErrors.stream;
 
   /// Starts scanning.
@@ -532,49 +599,76 @@ class BleShield {
   /// [scanErrors], and leaves the native scanner stopped.
   ///
   /// With [removeIfGone], devices not seen for that long leave the list.
+  ///
+  /// This is the scan of the default client. Named clients
+  /// ([BleShield.client]) scan alongside it on the same native scan.
   Future<void> startScan({
     List<String> withServices = const [],
     ScanMode mode = ScanMode.lowPower,
     Duration? removeIfGone,
-  }) async {
-    if (_scanning.value || _scanStarting) {
+  }) =>
+      _startLease(_defaultLease, withServices, mode, removeIfGone);
+
+  /// Stops scanning. Idempotent and always sent to the native scanner, even
+  /// when ble_shield believes it is already stopped. Never throws: a
+  /// native failure goes to [scanErrors].
+  ///
+  /// While a named client still scans, only the default client's scan stops
+  /// and the native scanner keeps running for it.
+  Future<void> stopScan() async {
+    _endLease(_defaultLease);
+    if (!_namedWantsScan) {
+      _nativeRunning = false;
+      await _stopNativeScan();
+      return;
+    }
+    await _reconcileSoon();
+  }
+
+  Future<void> _startLease(
+    _ScanLease lease,
+    List<String> withServices,
+    ScanMode mode,
+    Duration? removeIfGone,
+  ) async {
+    if (lease.active || lease.starting) {
       throw const ShieldError(
         ShieldErrorCode.scanAlreadyStarted,
         'a scan is already running',
       );
     }
-    final services = withServices.map(canonicalUuid).toList();
+    final services = withServices.map(canonicalUuid).toSet();
     _start();
-    _scanStarting = true;
-    _pendingScanFailure = null;
+    lease.starting = true;
+    final generation = ++lease.generation;
     _scanSub ??= BleShieldNative.scanStream.listen(
       _onAdvertisement,
       onError: _onScanStreamError,
     );
-    _seen.clear();
-    _results.set(const []);
-    _removeIfGone = removeIfGone;
+    lease.seen.clear();
+    lease.results.set(const []);
+    lease.services = services;
+    lease.mode = mode;
+    lease.removeIfGone = removeIfGone;
+    _wakeBudget(); // a reconciliation waiting for the budget includes it now
     try {
-      await BleShieldNative.startScan(
-        scanFilter: ScanFilter(withServices: services),
-        platformConfig: PlatformConfig(
-          android: AndroidOptions(
-              scanMode: switch (mode) {
-            ScanMode.lowPower => AndroidScanMode.lowPower,
-            ScanMode.balanced => AndroidScanMode.balanced,
-            ScanMode.lowLatency => AndroidScanMode.lowLatency,
-          }),
-        ),
-      );
+      await _serialScan(_reconcileScan);
     } catch (e) {
-      _scanStarting = false;
-      final error = _map(e, ShieldOperation.scan);
-      _emitScanError(error);
+      final error = e is ShieldError ? e : _map(e, ShieldOperation.scan);
+      _emitScanError(error); // while still starting, so this lease hears it
+      lease.starting = false;
+      // The native scanner is stopped: every other session ends with it.
+      for (final other in _leases.where((l) => l.active).toList()) {
+        _endLease(other);
+      }
       await _stopNativeScan();
       throw error;
     }
-    _scanStarting = false;
-    _scanning.set(true);
+    // A named lease stopped while it waited: nothing to start.
+    if (lease.name != null && generation != lease.generation) return;
+    lease.starting = false;
+    lease.active = true;
+    lease.scanning.set(true);
     final early = _pendingScanFailure;
     if (early != null) {
       // The native scanner failed before startScan returned.
@@ -585,16 +679,165 @@ class BleShield {
     _armWatchdog();
     if (removeIfGone != null) {
       final ms = (removeIfGone.inMilliseconds ~/ 4).clamp(50, 1000);
-      _pruneTimer = Timer.periodic(Duration(milliseconds: ms), (_) => _prune());
+      lease.pruneTimer =
+          Timer.periodic(Duration(milliseconds: ms), (_) => _prune(lease));
     }
   }
 
-  /// Stops scanning. Idempotent and always sent to the native scanner, even
-  /// when ble_shield believes it is already stopped. Never throws: a
-  /// native failure goes to [scanErrors].
-  Future<void> stopScan() async {
-    _endScanSession();
-    await _stopNativeScan();
+  /// Ends a named lease's session and lets the native scan follow.
+  Future<void> _stopLease(_ScanLease lease) async {
+    lease.generation++;
+    lease.starting = false;
+    _endLease(lease);
+    await _reconcileSoon();
+  }
+
+  Future<void> _reconcileQuietly() async {
+    try {
+      await _serialScan(_reconcileScan);
+    } catch (e) {
+      final error = e is ShieldError ? e : _map(e, ShieldOperation.scan);
+      _failScan(error, alwaysEmit: true);
+    }
+    final early = _pendingScanFailure;
+    if (early != null) {
+      _pendingScanFailure = null;
+      _failScan(early);
+    }
+  }
+
+  /// Runs [op] after the scan operations queued before it. When nothing is
+  /// queued it runs at once, so a single client's native call is not
+  /// deferred.
+  Future<T> _serialScan<T>(Future<T> Function() op) {
+    final previous = _scanTail;
+    final run = previous == null
+        ? op()
+        : previous.then((_) => op(), onError: (Object _) => op());
+    final tail = run.then<void>((_) {}, onError: (Object _) {});
+    _scanTail = tail;
+    tail.then((_) {
+      if (identical(_scanTail, tail)) _scanTail = null;
+    });
+    return run;
+  }
+
+  static int _modeRank(ScanMode m) => switch (m) {
+        ScanMode.lowPower => 0,
+        ScanMode.balanced => 1,
+        ScanMode.lowLatency => 2,
+      };
+
+  /// Brings the native scan in line with the leases that want it: stopped
+  /// when none does; started, or restarted when the union of their filters
+  /// or their most aggressive mode grew. A narrower union keeps the running
+  /// scan: ble_shield filters each lease in Dart, and a restart would spend
+  /// one of Android's scanner starts. Throws the native start failure.
+  Future<void> _reconcileScan() async {
+    List<_ScanLease> wanting;
+    while (true) {
+      wanting = _leases.where((l) => l.wants).toList();
+      if (wanting.isEmpty) {
+        if (_nativeRunning) {
+          _nativeRunning = false;
+          await _stopNativeScan();
+        }
+        return;
+      }
+      if (_nativeRunning && _covers(wanting)) return;
+      final wait = _namedWantsScan ? _startBudgetWait() : Duration.zero;
+      if (wait <= Duration.zero) break;
+      // Wait for the budget, or for a change (a stop, a pause, a new lease)
+      // that _wakeBudget signals: then decide again from the new leases.
+      final wake = _budgetWake = Completer<void>();
+      final timer = Timer(wait, () {
+        if (!wake.isCompleted) wake.complete();
+      });
+      await wake.future;
+      timer.cancel();
+      if (identical(_budgetWake, wake)) _budgetWake = null;
+    }
+    final services = _unionOf(wanting);
+    final mode = wanting
+        .map((l) => l.mode)
+        .reduce((a, b) => _modeRank(a) >= _modeRank(b) ? a : b);
+    if (_nativeRunning) {
+      _nativeRunning = false;
+      await _stopNativeScan();
+    }
+    _nativeStarting = true;
+    _pendingScanFailure = null;
+    _nativeStarts.add(clock.now());
+    if (_nativeStarts.length > _startsPerWindow) _nativeStarts.removeAt(0);
+    try {
+      await BleShieldNative.startScan(
+        scanFilter: ScanFilter(withServices: services.toList()),
+        platformConfig: PlatformConfig(
+          android: AndroidOptions(
+              scanMode: switch (mode) {
+            ScanMode.lowPower => AndroidScanMode.lowPower,
+            ScanMode.balanced => AndroidScanMode.balanced,
+            ScanMode.lowLatency => AndroidScanMode.lowLatency,
+          }),
+        ),
+      );
+    } catch (e) {
+      _nativeStarting = false;
+      throw _map(e, ShieldOperation.scan);
+    }
+    _nativeStarting = false;
+    _nativeRunning = true;
+    _nativeServices = services;
+    _nativeMode = mode;
+  }
+
+  /// No filter on any lease means no native filter at all.
+  static Set<String> _unionOf(List<_ScanLease> leases) =>
+      leases.any((l) => l.services.isEmpty)
+          ? const {}
+          : {for (final l in leases) ...l.services};
+
+  bool _covers(List<_ScanLease> wanting) {
+    final union = _unionOf(wanting);
+    final filterCovers = _nativeServices.isEmpty ||
+        (union.isNotEmpty && _nativeServices.containsAll(union));
+    final modeCovers =
+        wanting.every((l) => _modeRank(_nativeMode) >= _modeRank(l.mode));
+    return filterCovers && modeCovers;
+  }
+
+  /// Android only (the caller checks that a named client scans): how long a
+  /// start must wait to stay within [_startsPerWindow] per [_startWindow],
+  /// with the margin the native SafeScanner uses, so its silent delay never
+  /// kicks in.
+  Duration _startBudgetWait() {
+    if (!_isAndroid || _nativeStarts.length < _startsPerWindow) {
+      return Duration.zero;
+    }
+    final oldest = _nativeStarts[_nativeStarts.length - _startsPerWindow];
+    return oldest.add(_startWindow + _startMargin).difference(clock.now());
+  }
+
+  /// Set while a reconciliation waits for the start budget.
+  Completer<void>? _budgetWake;
+
+  void _wakeBudget() {
+    final wake = _budgetWake;
+    if (wake != null && !wake.isCompleted) wake.complete();
+  }
+
+  /// For a stop or a pause, which never needs a start: wakes a
+  /// reconciliation waiting for the budget, which then decides again with
+  /// this change, instead of queueing behind its wait. Waits for the queue
+  /// only when no budget wait can be in it: off Android, or once no named
+  /// client wants the scan (a queued reconciliation may start waiting later).
+  Future<void> _reconcileSoon() {
+    final mayWait = _budgetWake != null || (_isAndroid && _namedWantsScan);
+    _wakeBudget();
+    final done = _reconcileQuietly();
+    if (!mayWait) return done;
+    unawaited(done);
+    return Future<void>.value();
   }
 
   /// Web only: opens the browser's Bluetooth chooser and returns the device
@@ -660,21 +903,26 @@ class BleShield {
       );
 
   void _onAdvertisement(BleDevice d) {
-    if (!_scanning.value) return;
+    if (!_leases.any((l) => l.delivering)) return;
     final id = _canonicalId(d.deviceId);
-    _seen[id] = _scanResultOf(d);
+    final result = _scanResultOf(d);
     if (d.services.isNotEmpty) {
-      (_advertisedServices[id] ??= {}).addAll(_seen[id]!.serviceUuids);
+      (_advertisedServices[id] ??= {}).addAll(result.serviceUuids);
     }
-    _results.set(List.unmodifiable(_seen.values));
+    for (final lease in _leases.where((l) => l.delivering).toList()) {
+      if (!lease.matches(result, _nativeServices)) continue;
+      lease.seen[id] = result;
+      lease.results.set(List.unmodifiable(lease.seen.values));
+    }
     _armWatchdog();
   }
 
   /// A native scanner failure (Pigeon `onScanFailed`) arrives as an error on
-  /// the scan stream. During [startScan] it is held until the start returns.
+  /// the scan stream. During a native start it is held until the start
+  /// returns.
   void _onScanStreamError(Object e) {
     final error = _map(e, ShieldOperation.scan);
-    if (_scanStarting) {
+    if (_nativeStarting) {
       _pendingScanFailure ??= error;
       return;
     }
@@ -685,9 +933,9 @@ class BleShield {
   void _armWatchdog() {
     _watchdogTimer?.cancel();
     final window = scanWatchdog;
-    if (window == null || !_scanning.value) return;
+    if (window == null || !_leases.any((l) => l.delivering)) return;
     _watchdogTimer = Timer(window, () {
-      if (!_scanning.value) return;
+      if (!_leases.any((l) => l.delivering)) return;
       _emitScanError(ShieldError(
         ShieldErrorCode.scanFailed,
         'no advertisement within $window (scan kept running)',
@@ -696,29 +944,42 @@ class BleShield {
     });
   }
 
-  void _prune() {
-    final window = _removeIfGone;
+  void _prune(_ScanLease lease) {
+    final window = lease.removeIfGone;
     if (window == null) return;
     final limit = clock.now().subtract(window);
-    final before = _seen.length;
-    _seen.removeWhere((_, r) => r.lastSeen.isBefore(limit));
-    if (_seen.length != before) _results.set(List.unmodifiable(_seen.values));
+    final before = lease.seen.length;
+    lease.seen.removeWhere((_, r) => r.lastSeen.isBefore(limit));
+    if (lease.seen.length != before) {
+      lease.results.set(List.unmodifiable(lease.seen.values));
+    }
   }
 
-  /// Ends the session, reports [error] and leaves the native scanner stopped.
-  void _failScan(ShieldError error) {
-    if (!_scanning.value) return;
-    _endScanSession();
-    _emitScanError(error);
+  /// Ends every session, reports [error] and leaves the native scanner
+  /// stopped: the scanner is shared, so one failure ends every client's scan.
+  void _failScan(ShieldError error, {bool alwaysEmit = false}) {
+    if (!_anyLeaseActive) {
+      if (alwaysEmit) _emitScanError(error);
+      return;
+    }
+    final listening = _listeningLeases();
+    for (final lease in _leases.toList()) {
+      _endLease(lease);
+    }
+    _emitScanError(error, to: listening);
+    _nativeRunning = false;
     unawaited(_stopNativeScan());
   }
 
-  void _endScanSession() {
-    _scanning.set(false);
-    _watchdogTimer?.cancel();
-    _watchdogTimer = null;
-    _pruneTimer?.cancel();
-    _pruneTimer = null;
+  void _endLease(_ScanLease lease) {
+    lease.active = false;
+    lease.scanning.set(false);
+    lease.pruneTimer?.cancel();
+    lease.pruneTimer = null;
+    if (!_anyLeaseActive) {
+      _watchdogTimer?.cancel();
+      _watchdogTimer = null;
+    }
   }
 
   Future<void> _stopNativeScan() async {
@@ -730,8 +991,99 @@ class BleShield {
     }
   }
 
-  void _emitScanError(ShieldError error) {
+  /// Scan errors belong to the shared scanner: the default client's
+  /// [scanErrors] always gets them, a named client's while it scans.
+  void _emitScanError(ShieldError error, {List<_ScanLease>? to}) {
     if (!_scanErrors.isClosed) _scanErrors.add(error);
+    for (final lease in to ?? _listeningLeases()) {
+      if (!lease.errors.isClosed) lease.errors.add(error);
+    }
+  }
+
+  /// The named leases that hear scan errors now: those that scan or start.
+  List<_ScanLease> _listeningLeases() => [
+        for (final c in _clients.values)
+          if (c._lease.active || c._lease.starting) c._lease,
+      ];
+
+  // ---------------------------------------------------------------- clients
+
+  final Map<String, BleShieldClient> _clients = {};
+
+  /// The client named [name], created on first use: the same instance for the
+  /// same name until its [BleShieldClient.dispose]. Each client has its own
+  /// scan and owns the devices it connects; they all share this instance's
+  /// native scan, adapter and links. The rest of this class is the implicit
+  /// default client, which sees and controls everything, as before.
+  ///
+  /// Throws [ShieldErrorCode.invalidArgument] for an empty [name]. While a
+  /// [BleShieldClient.dispose] of that name runs, returns the client being
+  /// disposed, which refuses new work; ask again once the dispose completed.
+  BleShieldClient client(String name) {
+    if (name.isEmpty) {
+      throw const ShieldError(
+        ShieldErrorCode.invalidArgument,
+        'a client name must not be empty',
+      );
+    }
+    _install();
+    return _clients.putIfAbsent(name, () => BleShieldClient._(this, name));
+  }
+
+  /// The live named clients, in creation order.
+  List<BleShieldClient> get clients => List.unmodifiable(_clients.values);
+
+  /// Device id -> names of the clients that own it. Kept across drops, so
+  /// auto-reconnect and restoration hand a device back to its owners.
+  final Map<String, Set<String>> _owners = {};
+
+  /// The one load of the store: every caller awaits the same future, so no
+  /// ownership call runs (or saves) before the persisted owners are merged.
+  Future<void>? _ownersLoad;
+
+  /// Saves run one after another, so an older snapshot never lands last.
+  Future<void> _ownersSave = Future<void>.value();
+
+  Future<void> _loadOwners() => _ownersLoad ??= () async {
+        try {
+          final stored = await _ownershipStore.load();
+          for (final e in stored.entries) {
+            (_owners[_canonicalId(e.key)] ??= {}).addAll(e.value);
+          }
+        } catch (_) {
+          // Unreadable store: start from what this process saw.
+        }
+      }();
+
+  void _persistOwners() {
+    final snapshot = {
+      for (final e in _owners.entries)
+        if (e.value.isNotEmpty) e.key: {...e.value},
+    };
+    _ownersSave = _ownersSave.then((_) async {
+      try {
+        await _ownershipStore.save(snapshot);
+      } catch (_) {
+        // Persistence is best effort; the in-memory map stays authoritative.
+      }
+    });
+  }
+
+  bool _addOwner(String id, String name) {
+    final added = (_owners[id] ??= {}).add(name);
+    if (added) _persistOwners();
+    return added;
+  }
+
+  /// Removes [name] from [id]'s owners; returns how many owners remain.
+  int _removeOwner(String id, String name) {
+    final owners = _owners[id];
+    if (owners == null) return 0;
+    if (owners.remove(name)) {
+      if (owners.isEmpty) _owners.remove(id);
+      _persistOwners();
+    }
+    return owners.length;
   }
 
   // ---------------------------------------------------------------- devices
@@ -755,8 +1107,16 @@ class BleShield {
   // -------------------------------------------------------------- disposal
 
   /// Stops listening to the native layer. The instance is unusable afterwards.
+  /// Named clients are released without touching their devices' links.
   Future<void> dispose() async {
-    _endScanSession();
+    for (final lease in _leases.toList()) {
+      _endLease(lease);
+    }
+    for (final c in _clients.values.toList()) {
+      c._disposed = true;
+      await c._lease.close();
+    }
+    _clients.clear();
     for (final d in _devices.values.toList()) {
       await d.dispose();
     }

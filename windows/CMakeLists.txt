@@ -1,0 +1,100 @@
+cmake_minimum_required(VERSION 3.21)
+set(PROJECT_NAME "ble_shield")
+project(${PROJECT_NAME} LANGUAGES CXX)
+cmake_policy(VERSION 3.14...3.25)
+include(FetchContent)
+set(CPPWINRT_VERSION "2.0.220418.1")
+set(PLUGIN_NAME "ble_shield_plugin")
+
+# ############### NuGet intall begin ################
+FetchContent_Declare(nuget
+  URL "https://dist.nuget.org/win-x86-commandline/v6.0.0/nuget.exe"
+  URL_HASH SHA256=04eb6c4fe4213907e2773e1be1bbbd730e9a655a3c9c58387ce8d4a714a5b9e1
+  DOWNLOAD_NO_EXTRACT true
+)
+
+find_program(NUGET nuget)
+
+if(NOT NUGET)
+  # message("Nuget.exe not found, trying to download or use cached version.")
+  FetchContent_MakeAvailable(nuget)
+  set(NUGET ${nuget_SOURCE_DIR}/nuget.exe)
+endif()
+
+execute_process(COMMAND
+  ${NUGET} install "Microsoft.Windows.CppWinRT" -Version ${CPPWINRT_VERSION} -OutputDirectory packages
+  WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+  RESULT_VARIABLE ret)
+
+if(NOT ret EQUAL 0)
+  message(FATAL_ERROR "Failed to install nuget package Microsoft.Windows.CppWinRT.${CPPWINRT_VERSION}")
+endif()
+
+# ############### NuGet install end ################
+list(APPEND PLUGIN_SOURCES
+  "src/ble_shield_plugin.cpp"
+  "src/ble_shield_plugin.h"
+  "src/helper/universal_enum.h"
+  "src/helper/ble_shield_base.h"
+  "src/helper/utils.cpp"
+  "src/helper/utils.h"
+  "src/ui_thread_handler.hpp"
+  "src/async_operation_tracker.h"
+  "src/callback_drain.h"
+  "src/generated/ble_shield.g.cpp"
+  "src/generated/ble_shield.g.h"
+  "src/pin_entry.h"
+  "src/scan_result_merge.h"
+  "src/scan_filter_matcher.cpp"
+  "src/scan_filter_matcher.h"
+  "src/advertisement_uuid.cpp"
+  "src/advertisement_uuid.h"
+  "src/att_error_mapper.cpp"
+  "src/att_error_mapper.h"
+  "src/ble_shield_filter_util.cpp"
+  "src/ble_shield_filter_util.h"
+  "src/ble_shield_thread_safe.h"
+  "src/enum_parser.h"
+  "src/helper/ble_shield_logger.cpp"
+  "src/helper/ble_shield_logger.h"
+)
+
+add_library(${PLUGIN_NAME} SHARED
+  "include/ble_shield/ble_shield_plugin_c_api.h"
+  "ble_shield_plugin_c_api.cpp"
+  ${PLUGIN_SOURCES}
+)
+
+apply_standard_settings(${PLUGIN_NAME})
+
+# Pigeon-generated sources contain UTF-8 characters in doc comments. Without
+# this, MSVC decodes them using the system ANSI code page (e.g. CP936) and
+# C4819 is promoted to an error by the /WX from apply_standard_settings,
+# failing the plugin build on non-UTF-8 locales (#354).
+if(MSVC)
+  target_compile_options(${PLUGIN_NAME} PRIVATE /utf-8)
+endif()
+
+# ############### NuGet import begin ################
+set_target_properties(${PLUGIN_NAME} PROPERTIES VS_PROJECT_IMPORT
+  ${CMAKE_BINARY_DIR}/packages/Microsoft.Windows.CppWinRT.${CPPWINRT_VERSION}/build/native/Microsoft.Windows.CppWinRT.props
+)
+
+target_link_libraries(${PLUGIN_NAME} PRIVATE
+  ${CMAKE_BINARY_DIR}/packages/Microsoft.Windows.CppWinRT.${CPPWINRT_VERSION}/build/native/Microsoft.Windows.CppWinRT.targets
+)
+
+# ############### NuGet import end ################
+set_target_properties(${PLUGIN_NAME} PROPERTIES
+  CXX_VISIBILITY_PRESET hidden)
+target_compile_features(${PLUGIN_NAME} PRIVATE cxx_std_20)
+target_compile_definitions(${PLUGIN_NAME} PRIVATE FLUTTER_PLUGIN_IMPL)
+
+target_include_directories(${PLUGIN_NAME} INTERFACE
+  "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(${PLUGIN_NAME} PRIVATE flutter flutter_wrapper_plugin)
+
+set(ble_shield_bundled_libraries
+  ""
+  PARENT_SCOPE
+)

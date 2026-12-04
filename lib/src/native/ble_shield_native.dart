@@ -25,9 +25,18 @@ class BleShieldNative {
   /// not the result.
   static final Map<String, _PendingDiscovery> _pendingDiscoveries = {};
 
-  /// Set custom platform specific implementation (e.g. for testing).
+  /// Set custom platform specific implementation: a fake in tests, or a
+  /// platform from another package (`registerBleShieldPlatform`).
   static void setInstance(BleShieldNativePlatform instance) =>
       _platform = instance;
+
+  /// Name the current platform reports for errors, if any
+  /// ([BleShieldNativePlatform.platformName]).
+  static String? get platformName => _platform.platformName;
+
+  /// Whether the platform turns the adapter on by itself
+  /// ([BleShieldNativePlatform.supportsEnableBluetooth]).
+  static bool get supportsEnableBluetooth => _platform.supportsEnableBluetooth;
 
   /// Set global timeout for all commands.
   /// Default timeout is 10 seconds.
@@ -1267,7 +1276,7 @@ class BleShieldNative {
       _platform.onConnectionParametersChange = onConnectionParametersChange;
 
   /// ATT MTU reports, requested or not (Android on every successful
-  /// negotiation, Apple on connect).
+  /// negotiation, Apple on connect, Windows on connect and on every change).
   static set onMtuChange(OnMtuChange? onMtuChange) =>
       _platform.onMtuChange = onMtuChange;
 

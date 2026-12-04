@@ -1,0 +1,60 @@
+name: windows
+
+# Builds the Windows (C++/WinRT) plugin through the example app and runs the
+# platform-agnostic native unit tests. It proves the code compiles; it does not
+# exercise the radio. Path-filtered because Windows runners are billed at a
+# higher rate, so it is not a required check.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'windows/**'
+      - 'example/windows/**'
+      - 'pigeon/**'
+      - 'lib/src/native/**'
+      - 'test/fixtures/**'
+      - 'pubspec.yaml'
+      - 'example/pubspec.yaml'
+      - '.github/workflows/windows.yml'
+  pull_request:
+    paths:
+      - 'windows/**'
+      - 'example/windows/**'
+      - 'pigeon/**'
+      - 'lib/src/native/**'
+      - 'test/fixtures/**'
+      - 'pubspec.yaml'
+      - 'example/pubspec.yaml'
+      - '.github/workflows/windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    # bash -eo pipefail: pwsh only returns the last command's exit code, so a
+    # multi-line step would pass with an earlier command failing.
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: native unit tests
+        run: |
+          cmake -S windows/test -B build/windows-tests
+          cmake --build build/windows-tests --config Debug
+          ctest --test-dir build/windows-tests -C Debug --output-on-failure
+      - run: flutter pub get
+      - name: build the example for Windows
+        working-directory: example
+        run: |
+          flutter pub get
+          flutter build windows --debug

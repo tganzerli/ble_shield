@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:ble_shield/ble_shield.dart';
 import 'package:ble_shield/testing.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -79,6 +81,88 @@ void main() {
       expect(await store.load(), {x});
       expect(shield.device(x).isConnected, isTrue,
           reason: 'a device created after the event starts connected');
+    });
+
+    test(
+        'granted: resolves after the first adapter state, with a peripheral '
+        'restored after the native call already in restoredDevices', () async {
+      final gate = Completer<void>();
+      fake.availabilityGate = gate.future;
+      final shield = BleShield(
+          platform: fake,
+          targetPlatform: iOS,
+          restorationConfigurator: (_) async => true);
+      var resolved = false;
+      final call = shield
+          .configureRestoration('app.central')
+          .then((granted) => resolved = granted);
+      await settle();
+      expect(resolved, isFalse,
+          reason: 'the adapter has not answered: iOS may still be about to '
+              'hand over restored peripherals');
+
+      // iOS order: willRestoreState, then the first centralManagerDidUpdateState.
+      fake.emitConnection('AA:00:00:00:00:01', true);
+      gate.complete();
+      await call;
+      expect(resolved, isTrue);
+      expect(shield.restoredIds, {x});
+      final restored = await shield.restoredDevices();
+      expect(restored.map((d) => d.remoteId), [x]);
+      expect(restored.single.isConnected, isTrue);
+    });
+
+    fakeTest(
+        'granted: resolves after adapterStateTimeout if the adapter never '
+        'answers', () async {
+      fake.availabilityGate = Completer<void>().future; // never answers
+      final shield = BleShield(
+          platform: fake,
+          targetPlatform: iOS,
+          adapterStateTimeout: const Duration(milliseconds: 50),
+          restorationConfigurator: (_) async => true);
+      bool? granted;
+      unawaited(shield.configureRestoration('app.central').then((g) {
+        granted = g;
+      }));
+      await settle();
+      expect(granted, isNull);
+      await wait(80);
+      await settle();
+      expect(granted, isTrue);
+    });
+
+    test(
+        'granted without Bluetooth permission (first launch, prompt on screen): '
+        'resolves without waiting for the adapter', () async {
+      fake.availabilityGate = Completer<void>().future; // held by the prompt
+      fake.permissionsGranted = false;
+      final shield = BleShield(
+          platform: fake,
+          targetPlatform: iOS,
+          restorationConfigurator: (_) async => true);
+      bool? granted;
+      unawaited(shield.configureRestoration('app.central').then((g) {
+        granted = g;
+      }));
+      await settle();
+      expect(granted, isTrue,
+          reason: 'must not hold main() for adapterStateTimeout behind the '
+              'permission prompt');
+    });
+
+    test('not granted: resolves without waiting for the adapter', () async {
+      fake.availabilityGate = Completer<void>().future; // never answers
+      final shield = BleShield(
+          platform: fake,
+          targetPlatform: iOS,
+          restorationConfigurator: (_) async => false);
+      bool? granted;
+      unawaited(shield.configureRestoration('app.central').then((g) {
+        granted = g;
+      }));
+      await settle();
+      expect(granted, isFalse);
     });
 
     test('not granted is returned as false', () async {

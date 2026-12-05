@@ -17,6 +17,15 @@ class FakeBlePlatform extends BleShieldPlatform {
   /// Completes `enableBluetooth`; `null` = never completes (no Activity).
   Future<bool> Function()? onEnableBluetooth = () async => true;
 
+  /// Answer of `hasPermissions` (Apple: Bluetooth authorization granted).
+  bool permissionsGranted = true;
+
+  @override
+  Future<bool> hasPermissions({bool withAndroidFineLocation = false}) async {
+    calls.add('hasPermissions');
+    return permissionsGranted;
+  }
+
   void setAvailability(AvailabilityState state) {
     availability = state;
     updateAvailability(state);

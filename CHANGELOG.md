@@ -1,3 +1,20 @@
+## 0.7.0
+
+- Added `BleShield.namedClientsWantScan`: true while a named client wants
+  the native scan (its scan runs, or its start waits for the scanner, and it
+  is not paused). That is when the default client's `stopScan()` and
+  `startScan()` leave the native scanner alone, so an app can use it to
+  decide when to call `restartScan()`.
+- iOS: when restoration is granted and the app already has Bluetooth
+  permission, `configureRestoration` now resolves after the first adapter
+  state (at most `adapterStateTimeout`), so `restoredDevices()` called right
+  after it sees the peripherals iOS restored on a relaunch. Before, they
+  arrived a few milliseconds later and the list came back empty. Without the
+  permission it does not wait.
+- Docs: iOS state restoration covers the UIScene lifecycle (Xcode 27). Both
+  the `FlutterImplicitEngineDelegate` template and a `FlutterAppDelegate`
+  that registers plugins at launch restore on iOS 27.
+
 ## 0.6.0
 
 - Behaviour changes for named clients only (an app without `BleShield.client`

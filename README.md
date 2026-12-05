@@ -137,6 +137,7 @@ All options are constructor parameters of `BleShield`:
 | `startScan({withServices, mode, removeIfGone})` | Throws `unsupported` on the web (use `requestDevice`). Throws `scanAlreadyStarted` during a scan. Start failures are thrown and also emitted on `scanErrors`, and the native scan is stopped. `mode` (`lowPower` by default, `balanced`, `lowLatency`) applies to Android only. |
 | `stopScan()` | Idempotent and never throws. Without a named client scanning it is always sent to the native scanner, even when ble_shield believes it is already stopped; while one scans, only the default client's scan stops. |
 | `restartScan()` | Stops and starts the native scanner for every client that scans, keeping their sessions and results. Does nothing when none scans. See *Several clients in one app*. |
+| `namedClientsWantScan` | True while a named client's scan runs or its start waits for the native scanner, and it is not paused. While true, the default client's `stopScan()` and `startScan()` leave the native scanner alone. |
 | `requestDevice({withServices, optionalServices, optionalManufacturerData})` | Web only: opens the browser's Bluetooth chooser and returns the picked device as a `ScanResult` (`rssi` -127); connect it with `device(result.remoteId)`. Call it from a user gesture and list every service you will use (`withServices` also filters the chooser). Throws `cancelled` when the user dismisses the chooser, `unauthorized` without a user gesture, `deviceNotFound`, and `unsupported` on other platforms, in browsers without Web Bluetooth and outside a secure context. Does not touch the scan. |
 | `isScanningNow`, `isScanning` | Scan state kept by ble_shield, not a native flag. |
 | `scanResults` | Aggregated `List<ScanResult>`, re-emitted on every advertisement. |
@@ -183,8 +184,10 @@ To recover a scanner that stopped delivering without reporting a failure,
 call `shield.restartScan()`: it stops and starts the native scanner for every
 client that scans, without ending any session. While a named client scans,
 `stopScan()` then `startScan()` on the default client do not touch the native
-scanner. A failed scanner start carries, in `ShieldError.client`, the name of
-the client whose scan asked for it (null for the default client).
+scanner; `shield.namedClientsWantScan` tells when that is the case, including
+a named client's start still waiting for the scanner. A failed scanner start
+carries, in `ShieldError.client`, the name of the client whose scan asked for
+it (null for the default client).
 
 Every GATT operation of every device runs under one lock. To give the default
 client priority, pause the other clients:
@@ -373,7 +376,7 @@ background one):
    ```dart
    final ble = BleShield(restoredIdStore: MyStore()); // inert constructor
    final granted = await ble.configureRestoration('com.example.app.central');
-   // Peripherals the OS restored as connected are reported here:
+   // Peripherals the OS restored are reported here:
    for (final d in await ble.restoredDevices()) {
      d.setAutoReconnect(true); // restored but already dropped → reconnect
    }
@@ -383,12 +386,57 @@ background one):
    then creates the manager, so a peripheral restored during creation is not
    lost. It returns `false` when restoration was not granted: another live
    engine owns the identifier, the manager already existed, or the
-   background mode is missing. It always returns `false` off iOS.
+   background mode is missing. It always returns `false` off iOS. When
+   restoration is granted and the app already has Bluetooth permission, it
+   resolves after the first adapter state (at most `adapterStateTimeout`):
+   iOS hands over the restored peripherals just before that state, so
+   `restoredDevices()` right after it sees them. Without the permission there
+   is nothing to restore and it does not wait, so a first launch is not held
+   behind the permission prompt.
 
 3. Restored ids are kept by an injectable `RestoredIdStore`. The default,
    `InMemoryRestoredIdStore`, lives only as long as the process. ble_shield
    ships no storage plugin, so implement the interface over your own storage
    if you need the ids across launches.
+
+4. Scenes (the UIScene lifecycle, required by Xcode 27): iOS relaunches a
+   restoring app in the background without a scene, so the code above must
+   run from `main()`, before `runApp`, not from a screen:
+
+   ```dart
+   Future<void> main() async {
+     WidgetsFlutterBinding.ensureInitialized();
+     final ble = BleShield(restoredIdStore: MyStore());
+     await ble.configureRestoration('com.example.app.central');
+     for (final d in await ble.restoredDevices()) {
+       d.setAutoReconnect(true);
+     }
+     runApp(MyApp(ble: ble));
+   }
+   ```
+
+   Two app delegate designs run `main()` on that relaunch, both checked on
+   iOS 27.2.1 by killing the app and letting a peripheral notification
+   relaunch it. The first is the `FlutterImplicitEngineDelegate` template
+   that `flutter create` generates, which `example/` uses; it needs no
+   change. The second registers plugins at launch, on the engine
+   `FlutterAppDelegate` creates:
+
+   ```swift
+   @main
+   @objc class AppDelegate: FlutterAppDelegate {
+     override func application(
+       _ application: UIApplication,
+       didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
+     ) -> Bool {
+       GeneratedPluginRegistrant.register(with: self)
+       return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+     }
+   }
+   ```
+
+   The example app itself claims restoration from a button, to show the
+   call; it does not restore on a relaunch.
 
 ## Android notes
 

@@ -234,6 +234,12 @@ class BleShield {
   /// first, so a peripheral restored while the manager is created is not
   /// lost, then calls `BleShieldNativeDarwinCentral.configureRestoration`.
   ///
+  /// When restoration is granted and the app already has Bluetooth
+  /// permission, the returned future completes only after the platform's
+  /// first adapter state, or after [adapterStateTimeout]. iOS
+  /// hands over the restored peripherals before that state, so
+  /// [restoredDevices] called next already sees them on a relaunch.
+  ///
   /// Returns that call's result: false when restoration was not granted, and
   /// always false (without native calls) on platforms other than iOS.
   Future<bool> configureRestoration(String identifier) async {
@@ -247,7 +253,21 @@ class BleShield {
       throw _map(e, ShieldOperation.other);
     }
     _start();
+    // iOS calls willRestoreState before the first centralManagerDidUpdateState,
+    // and Dart receives them in that order: once the adapter answered, the
+    // restored ids are in. Without Bluetooth permission there is nothing to
+    // restore, and iOS holds that first state until the user answers the
+    // permission prompt, so do not wait then.
+    if (granted && await _hasBluetoothPermission()) await _adapterFirst.future;
     return granted;
+  }
+
+  Future<bool> _hasBluetoothPermission() async {
+    try {
+      return await BleShieldNative.hasPermissions();
+    } catch (_) {
+      return false;
+    }
   }
 
   void _markRestored(String id) {
@@ -577,6 +597,13 @@ class BleShield {
   /// failure and when the adapter leaves `on`. It never trusts a native flag.
   /// The [scanWatchdog] warning does not change it.
   bool get isScanningNow => _scanning.value;
+
+  /// Whether a named client wants the native scan: its scan runs, or its
+  /// start is waiting for the native scanner (on Android, within the start
+  /// budget), and it is not paused. While this is true, [stopScan] and
+  /// [startScan] on the default client do not touch the native scanner; to
+  /// restart it, call [restartScan]. Always false without named clients.
+  bool get namedClientsWantScan => _namedWantsScan;
 
   /// Delivers the current value to every new subscriber, then changes.
   Stream<bool> get isScanning => _scanning.stream;

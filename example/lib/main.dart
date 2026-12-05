@@ -83,6 +83,9 @@ class _ScanPageState extends State<ScanPage> {
     }
   }
 
+  // Demo only: a real app calls configureRestoration from main(), before
+  // runApp, so a background relaunch by iOS restores without any UI. See
+  // "iOS state restoration" in the README.
   Future<void> _configureRestoration() async {
     final granted = await shield.configureRestoration(restorationId);
     setState(() => _restoration = granted

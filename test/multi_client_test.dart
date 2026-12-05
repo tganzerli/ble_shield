@@ -596,6 +596,64 @@ void main() {
     });
   });
 
+  group('namedClientsWantScan', () {
+    test('false without named clients, even while the default client scans',
+        () async {
+      final shield = build();
+      expect(shield.namedClientsWantScan, isFalse);
+      await shield.startScan(withServices: [hr]);
+      expect(shield.namedClientsWantScan, isFalse);
+    });
+
+    test('follows a named client scan, stop and pause', () async {
+      final shield = build();
+      final a = shield.client('a');
+      expect(shield.namedClientsWantScan, isFalse, reason: 'not scanning');
+      await a.startScan(withServices: [hr]);
+      expect(shield.namedClientsWantScan, isTrue);
+      a.pauseScan();
+      expect(shield.namedClientsWantScan, isFalse, reason: 'paused');
+      await a.resumeScan();
+      expect(shield.namedClientsWantScan, isTrue);
+      await a.stopScan();
+      expect(shield.namedClientsWantScan, isFalse);
+    });
+
+    fakeTest(
+        'true while a start waits for the Android budget, before the client '
+        'reports scanning', () async {
+      final shield = build();
+      final a = shield.client('a');
+      final b = shield.client('b');
+      await a.startScan(withServices: [hr]); // start 1
+      for (var i = 1; i <= 4; i++) {
+        await b.startScan(withServices: [uuid(i)]); // starts 2-5
+        await b.stopScan();
+      }
+      await a.stopScan();
+      expect(shield.namedClientsWantScan, isFalse);
+
+      final c = shield.client('c');
+      unawaited(c.startScan(withServices: [fff0])); // sixth: waits
+      await wait(1000);
+      expect(fake.startScanCount, 5, reason: 'still within the budget');
+      expect(c.isScanningNow, isFalse);
+      expect(shield.namedClientsWantScan, isTrue,
+          reason: 'the pending start already keeps the native scanner on');
+      await wait(32000);
+      expect(c.isScanningNow, isTrue);
+      expect(shield.namedClientsWantScan, isTrue);
+    });
+
+    test('false after the scanning client is disposed', () async {
+      final shield = build();
+      final a = shield.client('a');
+      await a.startScan(withServices: [hr]);
+      await a.dispose();
+      expect(shield.namedClientsWantScan, isFalse);
+    });
+  });
+
   group('restartScan', () {
     test('restarts the native scanner under a named client, without a blip',
         () async {

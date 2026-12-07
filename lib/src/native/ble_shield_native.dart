@@ -107,6 +107,13 @@ class BleShieldNative {
   static Stream<bool> pairingStateStream(String deviceId) =>
       _platform.pairingStateStream(deviceId);
 
+  /// Reports a pairing removed by this library, where the platform may not.
+  /// With [always], also when the last state seen was already unpaired: a
+  /// platform that reports no outside change cannot trust it.
+  static void reportUnpaired(String deviceId, {bool always = false}) => always
+      ? _platform.updatePairingFailure(deviceId)
+      : _platform.updatePairingState(deviceId, false);
+
   /// Get Bluetooth availability state.
   /// To be notified of updates, set [onAvailabilityChange] listener.
   static Future<AvailabilityState> getBluetoothAvailabilityState({

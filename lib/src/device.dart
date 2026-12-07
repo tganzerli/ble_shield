@@ -153,6 +153,103 @@ class ShieldDevice {
     _shield._defaultHeld.remove(remoteId);
   }
 
+  // ---------------------------------------------------------------- pairing
+
+  Future<void>? _pairing;
+
+  /// Android, Windows and Linux. Apple and the web have no pairing API.
+  bool get _canPair {
+    if (kIsWeb && _shield._targetPlatformOverride == null) return false;
+    final target = _shield._target;
+    return target == TargetPlatform.android ||
+        target == TargetPlatform.windows ||
+        target == TargetPlatform.linux;
+  }
+
+  /// Pairs (bonds) with the device, completing at once when it already is.
+  /// Call it with the app in the foreground: the system may ask the user.
+  ///
+  /// Android, Windows and Linux. Elsewhere it throws
+  /// [ShieldErrorCode.unsupported]: Apple and browsers pair on their own when
+  /// an encrypted characteristic is accessed.
+  ///
+  /// Throws [ShieldErrorCode.pairingFailed] when the pairing fails or is
+  /// declined, and [ShieldErrorCode.operationTimeout] after [timeout] (the
+  /// system may still finish it). Calls made while one runs share its outcome
+  /// and its timeout.
+  ///
+  /// Does not take the global GATT lock and is not held by
+  /// [BleShieldClient.pauseGatt], since it may wait for the user.
+  Future<void> pair({Duration timeout = const Duration(seconds: 60)}) {
+    _checkAlive();
+    if (!_canPair) {
+      return Future.error(const ShieldError(
+          ShieldErrorCode.unsupported, 'this platform has no pairing API'));
+    }
+    return _pairing ??= _pair(timeout).whenComplete(() => _pairing = null);
+  }
+
+  Future<void> _pair(Duration timeout) async {
+    try {
+      _shield._start();
+      await BleShieldNative.pair(remoteId, timeout: timeout);
+    } catch (e) {
+      throw _shield._map(e, ShieldOperation.pair);
+    }
+  }
+
+  /// Removes the pairing; does nothing when there is none.
+  ///
+  /// On Android the system removes it asynchronously and reports no failure:
+  /// follow [pairingState] to know it is gone. It may also drop the
+  /// connection.
+  ///
+  /// On iOS 18+ it only removes an accessory authorized through
+  /// AccessorySetupKit ([ShieldErrorCode.deviceNotFound] for another device).
+  /// On older iOS, macOS and the web it throws
+  /// [ShieldErrorCode.unsupported]; the user forgets the device in the system
+  /// or browser settings.
+  Future<void> unpair() async {
+    _checkAlive();
+    try {
+      _shield._start();
+      if (_canPair && await isPaired() == false) return;
+      await BleShieldNative.unpair(remoteId, timeout: _shield.gattTimeout);
+      // Android reports the removal itself. No re-read here: BlueZ forgets
+      // the device on removal, so asking about it again would fail.
+      if (_canPair && _shield._target != TargetPlatform.android) {
+        BleShieldNative.reportUnpaired(remoteId,
+            always: _shield._target == TargetPlatform.windows);
+      }
+    } catch (e) {
+      throw _shield._map(e, ShieldOperation.other);
+    }
+  }
+
+  /// Whether the system holds a pairing with the device. Null where the
+  /// platform cannot tell (Apple and the web).
+  Future<bool?> isPaired() async {
+    _checkAlive();
+    if (!_canPair) return null;
+    try {
+      _shield._start();
+      return await BleShieldNative.isPaired(remoteId,
+          timeout: _shield.gattTimeout);
+    } catch (e) {
+      throw _shield._map(e, ShieldOperation.other);
+    }
+  }
+
+  /// Pairing changes reported while listening; no current value (read it with
+  /// [isPaired]). A failed or declined pairing emits false. On Windows only
+  /// the changes made through [pair] and [unpair] are reported. Nothing is
+  /// emitted on Apple and the web.
+  Stream<bool> get pairingState {
+    _checkAlive();
+    _shield._start();
+    return BleShieldNative.pairingStateStream(remoteId);
+  }
+
   // ------------------------------------------------------------------- GATT
 
   /// Bumped on every connection; discovery results of an older one are

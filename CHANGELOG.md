@@ -1,3 +1,14 @@
+## 0.8.0
+
+- Added pairing: `ShieldDevice.pair`, `unpair`, `isPaired` and `pairingState`,
+  and `pair`, `unpair` and `isPaired` on `BleShieldClient` (a client pairs and
+  unpairs only devices it owns). Apple and the web have no pairing API: `pair`
+  throws `unsupported` and `isPaired` returns null.
+- New `ShieldErrorCode.pairingFailed`. An exhaustive `switch` over
+  `ShieldErrorCode` needs the new case.
+- Android: pairing now waits for a bond the peripheral already started instead
+  of failing, and a second request no longer leaves the first one unanswered.
+
 ## 0.7.1
 
 - Fixed: when the Bluetooth adapter leaves `on`, every connected device is now

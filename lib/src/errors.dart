@@ -55,10 +55,14 @@ enum ShieldErrorCode {
   cancelled,
 
   /// A [BleShieldClient] acted on a device it does not own (e.g.
-  /// `BleShieldClient.disconnect` of a device another client connected), or
+  /// `BleShieldClient.disconnect`, `pair` or `unpair` of a device another
+  /// client connected), or
   /// tried to take a device the default client connected
   /// (`BleShieldClient.connect` or `claim`).
   notOwner,
+
+  /// Pairing failed or was declined (`ShieldDevice.pair`).
+  pairingFailed,
 
   /// Anything else.
   unknown,
@@ -120,11 +124,15 @@ enum ShieldOperation {
 
   /// A system device picker (`BleShield.requestDevice`).
   picker,
+
+  /// `ShieldDevice.pair`.
+  pair,
   other,
 }
 
 ShieldErrorCode _fallbackFor(ShieldOperation op) => switch (op) {
       ShieldOperation.scan => ShieldErrorCode.scanFailed,
+      ShieldOperation.pair => ShieldErrorCode.pairingFailed,
       ShieldOperation.connect => ShieldErrorCode.connectFailed,
       ShieldOperation.discover ||
       ShieldOperation.read ||
@@ -217,6 +225,18 @@ int? _intOrNull(Object? value) =>
     value is int ? value : (value is String ? int.tryParse(value) : null);
 
 ShieldErrorCode _codeFor(BleShieldNativeErrorCode code, ShieldOperation op) {
+  if (op == ShieldOperation.pair) {
+    // Whatever else the stack reports, to the caller the pairing failed.
+    const kept = {
+      ShieldErrorCode.adapterOff,
+      ShieldErrorCode.unauthorized,
+      ShieldErrorCode.deviceNotFound,
+      ShieldErrorCode.operationTimeout,
+      ShieldErrorCode.unsupported,
+    };
+    final mapped = _codeFor(code, ShieldOperation.other);
+    return kept.contains(mapped) ? mapped : ShieldErrorCode.pairingFailed;
+  }
   if (op == ShieldOperation.picker &&
       code == BleShieldNativeErrorCode.operationCancelled) {
     return ShieldErrorCode.cancelled;

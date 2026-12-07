@@ -173,6 +173,7 @@ await heartRate.disconnect(id);              // the last owner disconnects
 | `connect(id)`, `claim(id)` on a default-client device | Refused with `notOwner` while the default client holds the device: it connected it with `ShieldDevice.connect` in this session and has not disconnected it. A drop keeps the device the default client's while its auto-reconnect is on. A client that already owned the device keeps it. |
 | `pauseGatt({abortConnect})`, `resumeGatt()`, `isGattPaused` | Hold the client's operations on the global GATT lock so the default client has the radio to itself (for example during a firmware update or a memory read). See below. |
 | `systemDevices`, `restoredDevices` | Only the client's own devices. A restored device no client owns is returned by `shield.restoredDevices()` only. |
+| `pair(id)`, `unpair(id)`, `isPaired(id)` | *Pairing*, below. `pair` and `unpair` of a device the client does not own throw `notOwner`. |
 | `dispose()` | Resumes the client's GATT, ends the scan, gives up ownership and disconnects the devices the client was the last owner of. |
 
 Ownership survives link losses. Pass a `DeviceOwnershipStore` to
@@ -234,6 +235,23 @@ held `connect` still counts as running for its device: the default client's
 - `setNotify(enabled, {timeout = 15 s})`, which picks notify or indicate;
 - `onValueReceived`, for this device and characteristic only.
 
+### Pairing
+
+```dart
+if (await device.isPaired() == false) {
+  await device.pair(); // app in the foreground: the system may ask the user
+}
+```
+
+| Member | Android, Windows, Linux | iOS, macOS, Web |
+|---|---|---|
+| `pair({timeout})` | Pairs; throws `pairingFailed` when it fails or is declined, `operationTimeout` after `timeout` (60 s). | Throws `unsupported`; the system pairs when an encrypted characteristic is accessed. |
+| `isPaired()` | `true` or `false`. | `null`. |
+| `unpair()` | Removes the pairing, if any. Android does it asynchronously, reports no failure and may drop the connection. | iOS 18+: removes AccessorySetupKit accessories only (`deviceNotFound` for another device). Older iOS, macOS and Web: throws `unsupported`. |
+| `pairingState` | Changes while listening (Windows: only those made by `pair` and `unpair`). | Emits nothing. |
+
+Pairing does not take the GATT lock and `pauseGatt` does not hold it.
+
 ### Scan results
 
 `scanResults` emits a `List<ScanResult>`, one entry per device:
@@ -270,8 +288,8 @@ code is one of `adapterOff`, `notConnected`, `deviceNotFound`,
 `scanFailed`, `characteristicNotFound`, `operationTimeout`, `gattFailed`,
 `unsupported`, `unauthorized`, `invalidArgument`, `cancelled` (the user
 dismissed the browser's chooser, or `pauseGatt(abortConnect: true)` aborted a
-client's connect), `notOwner` (a client disconnected a device
-it does not own) or `unknown`. A `switch` over the code
+client's connect), `notOwner` (a client disconnected, paired or unpaired a
+device it does not own), `pairingFailed` or `unknown`. A `switch` over the code
 should keep a default branch: codes are added in minor versions. `platform`
 is `android`, `apple`, `windows` or `web`. No raw plugin
 exception escapes. Asynchronous failures go to `scanErrors` and

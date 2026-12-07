@@ -1368,6 +1368,8 @@ class BleShieldPlugin : BleShieldNativePlatformChannel, BluetoothGattCallback(),
     override fun pair(deviceId: String, callback: (Result<Boolean>) -> Unit) {
         try {
             val remoteDevice = bluetoothManager.adapter.getRemoteDevice(deviceId)
+            // A callback still stored belongs to a call Dart stopped waiting for
+            // (Dart joins concurrent calls), so this one takes its place.
             val pendingFuture = pairResultFutures.remove(deviceId)
 
             // If already paired, return and complete pending futures
@@ -1376,22 +1378,11 @@ class BleShieldPlugin : BleShieldNativePlatformChannel, BluetoothGattCallback(),
                 callback(Result.success(true))
                 return
             }
+            pendingFuture?.let { it(Result.success(false)) }
 
-            // throw error if we already have a pending future
-            if (pendingFuture != null) {
-                callback(
-                    Result.failure(
-                        createFlutterError(
-                            BleShieldNativeErrorCode.OPERATION_IN_PROGRESS,
-                            "Pairing already in progress"
-                        )
-                    )
-                )
-                return
-            }
-
-            // Make a Pair request and complete future from Pair Update intent
-            if (remoteDevice.createBond()) {
+            // The peripheral may have started the bond already, where createBond() returns false.
+            // Either way the Pair Update intent completes the future.
+            if (remoteDevice.bondState == BluetoothDevice.BOND_BONDING || remoteDevice.createBond()) {
                 pairResultFutures[deviceId] = callback
             } else {
                 callback(

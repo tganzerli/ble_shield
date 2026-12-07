@@ -317,12 +317,7 @@ class BleShieldClient {
     _checkAlive();
     final id = _shield._canonicalId(remoteId);
     await _shield._loadOwners();
-    if (!_ownsId(id)) {
-      throw ShieldError(
-        ShieldErrorCode.notOwner,
-        'client "$name" does not own $id',
-      );
-    }
+    _checkOwns(id);
     // This client's own connect still waiting for the lock ends here, even
     // when other owners keep the device.
     _shield._devices[id]?._withdrawConnectOf(name);
@@ -334,6 +329,47 @@ class BleShieldClient {
       if (device.isConnected) _shield._addOwner(id, name);
       rethrow;
     }
+  }
+
+  void _checkOwns(String id) {
+    if (!_ownsId(id)) {
+      throw ShieldError(
+        ShieldErrorCode.notOwner,
+        'client "$name" does not own $id',
+      );
+    }
+  }
+
+  /// [ShieldDevice.pair] on a device this client owns; throws
+  /// [ShieldErrorCode.notOwner] otherwise.
+  Future<void> pair(
+    String remoteId, {
+    Duration timeout = const Duration(seconds: 60),
+  }) async {
+    final device = await _owned(remoteId);
+    await device.pair(timeout: timeout);
+  }
+
+  /// [ShieldDevice.unpair] on a device this client owns; throws
+  /// [ShieldErrorCode.notOwner] otherwise. The pairing belongs to the system,
+  /// so other owners of the device lose it too.
+  Future<void> unpair(String remoteId) async {
+    final device = await _owned(remoteId);
+    await device.unpair();
+  }
+
+  /// [ShieldDevice.isPaired]. Needs no ownership.
+  Future<bool?> isPaired(String remoteId) async {
+    _checkAlive();
+    return _shield.device(remoteId).isPaired();
+  }
+
+  Future<ShieldDevice> _owned(String remoteId) async {
+    _checkAlive();
+    final id = _shield._canonicalId(remoteId);
+    await _shield._loadOwners();
+    _checkOwns(id);
+    return _shield.device(id);
   }
 
   /// Makes this client an owner of [remoteId] without connecting: for a

@@ -352,14 +352,40 @@ class FakeBlePlatform extends BleShieldPlatform {
     BleConnectionPriority priority,
   ) async {}
 
-  @override
-  Future<bool> isPaired(String deviceId) async => false;
+  /// Ids the system holds a pairing with, as the engine passes them.
+  final Set<String> paired = {};
+  final List<String> pairCalls = [];
+  final List<String> unpairCalls = [];
+
+  /// Answers [pair]; by default the pairing succeeds.
+  Future<bool> Function(String deviceId)? onPair;
+
+  Object? isPairedError;
+  bool isPairedErrorAfterUnpair = false;
 
   @override
-  Future<bool> pair(String deviceId) async => false;
+  Future<bool> isPaired(String deviceId) async {
+    final error = isPairedError;
+    if (error != null &&
+        (!isPairedErrorAfterUnpair || unpairCalls.isNotEmpty)) {
+      throw error;
+    }
+    return paired.contains(deviceId);
+  }
 
   @override
-  Future<void> unpair(String deviceId) async {}
+  Future<bool> pair(String deviceId) async {
+    pairCalls.add(deviceId);
+    final ok = await (onPair?.call(deviceId) ?? Future.value(true));
+    if (ok) paired.add(deviceId);
+    return ok;
+  }
+
+  @override
+  Future<void> unpair(String deviceId) async {
+    unpairCalls.add(deviceId);
+    paired.remove(deviceId);
+  }
 }
 
 BleService service(String uuid, List<BleCharacteristic> characteristics) =>

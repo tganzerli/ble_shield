@@ -101,6 +101,158 @@ void main() {
     });
   });
 
+  // The OS does not always report the drop of a link when the adapter goes
+  // away.
+  group('adapter loss without a native disconnect', () {
+    int disconnects() => fake.calls.where((c) => c == 'disconnect:$id').length;
+
+    Future<(ShieldDevice, List<ConnectionState>)> connected(
+        {bool auto = true}) async {
+      final d = await build();
+      await d.connect();
+      if (auto) d.setAutoReconnect(true, delay: delay);
+      final states = <ConnectionState>[];
+      d.connectionState.listen(states.add);
+      await settle();
+      return (d, states);
+    }
+
+    const dropped = [ConnectionState.connected, ConnectionState.disconnected];
+
+    for (final state in [
+      AvailabilityState.poweredOff,
+      AvailabilityState.resetting,
+      AvailabilityState.unauthorized,
+    ]) {
+      fakeTest('${state.name} drops the link and reconnects afterwards',
+          () async {
+        final (d, states) = await connected();
+        fake.setAvailability(state);
+        await wait(300);
+        expect(states, dropped);
+        expect(log(),
+            contains('[Reconnect] $id skipped origin=drop reason=adapter-off'));
+        fake.setAvailability(AvailabilityState.poweredOn);
+        await wait(300);
+        expect(d.isConnected, isTrue);
+        expect(autoConnects(), 1);
+        await d.dispose();
+      });
+    }
+
+    fakeTest('unknown does not drop the link', () async {
+      final (d, _) = await connected();
+      fake.setAvailability(AvailabilityState.unknown);
+      await wait(300);
+      expect(d.isConnected, isTrue);
+      await d.dispose();
+    });
+
+    for (final eventFirst in [true, false]) {
+      fakeTest(
+          'a native event ${eventFirst ? 'before' : 'after'} the adapter '
+          'state drops only once', () async {
+        final (d, states) = await connected();
+        if (eventFirst) fake.emitConnection(id, false);
+        fake.setAvailability(AvailabilityState.resetting);
+        fake.setAvailability(AvailabilityState.poweredOff);
+        if (!eventFirst) fake.emitConnection(id, false);
+        await wait(300);
+        expect(states, dropped);
+        expect(events, hasLength(1));
+        await d.dispose();
+      });
+    }
+
+    fakeTest('without auto-reconnect nothing is armed', () async {
+      final (d, states) = await connected(auto: false);
+      fake.setAvailability(AvailabilityState.poweredOff);
+      fake.setAvailability(AvailabilityState.poweredOn);
+      await wait(300);
+      expect(states, dropped);
+      expect(events, isEmpty);
+      await d.dispose();
+    });
+
+    fakeTest('a direct connect releases the old native client first', () async {
+      final (d, _) = await connected(auto: false);
+      fake.setAvailability(AvailabilityState.poweredOff);
+      fake.setAvailability(AvailabilityState.poweredOn);
+      await settle();
+      fake.calls.clear();
+      await d.connect();
+      expect(d.isConnected, isTrue);
+      expect(
+          fake.calls.where(
+              (c) => c.startsWith('connect:') || c.startsWith('disconnect:')),
+          ['disconnect:$id', 'connect:$id']);
+      await d.dispose();
+    });
+
+    for (final auto in [false, true]) {
+      fakeTest(
+          'the late event of the release does not end the '
+          '${auto ? 'reconnection' : 'direct connect'}', () async {
+        final (d, _) = await connected(auto: auto);
+        fake.disconnectEmitsLate = true;
+        fake.setAvailability(AvailabilityState.poweredOff);
+        fake.emitConnection(id, false);
+        await wait(300);
+        fake.setAvailability(AvailabilityState.poweredOn);
+        if (!auto) await d.connect();
+        await wait(300);
+        expect(d.isConnected, isTrue);
+        expect(
+            events.where((e) => e.outcome == ReconnectOutcome.failed), isEmpty);
+        await d.dispose();
+      });
+    }
+
+    fakeTest('a native event first still releases the old client', () async {
+      final (d, _) = await connected();
+      fake.emitConnection(id, false);
+      fake.setAvailability(AvailabilityState.poweredOff);
+      await wait(300);
+      fake.calls.clear();
+      fake.setAvailability(AvailabilityState.poweredOn);
+      await wait(300);
+      expect(
+          fake.calls.where(
+              (c) => c.startsWith('connect:') || c.startsWith('disconnect:')),
+          ['disconnect:$id', 'connect:$id:auto']);
+      await d.dispose();
+    });
+
+    fakeTest('a device created after the loss starts disconnected', () async {
+      await build();
+      fake.emitConnection(other, true);
+      fake.setAvailability(AvailabilityState.poweredOff);
+      await settle();
+      expect(shield.device(other).isConnected, isFalse);
+    });
+
+    fakeTest('a link adopted from systemDevices drops too', () async {
+      await build();
+      fake.systemDevices = [BleDevice(deviceId: other, name: null)];
+      final d = (await shield.systemDevices(withServices: const [])).single;
+      expect(d.isConnected, isTrue);
+      fake.setAvailability(AvailabilityState.poweredOff);
+      await settle();
+      expect(d.isConnected, isFalse);
+    });
+
+    fakeTest('dispose releases the old native client', () async {
+      final (d, _) = await connected(auto: false);
+      fake.setAvailability(AvailabilityState.poweredOff);
+      await settle();
+      expect(disconnects(), 0,
+          reason: 'nothing native while the adapter is off');
+      await d.dispose();
+      await settle();
+      expect(disconnects(), 1);
+    });
+  });
+
   // Two timers arm the pending connect: the KICK of setAutoReconnect(true)
   // and the DROP of a connected → disconnected transition. The kick must give
   // up if the device connected or was disconnected by the app meanwhile; the

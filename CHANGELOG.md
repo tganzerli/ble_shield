@@ -1,3 +1,9 @@
+## 0.7.1
+
+- Fixed: when the Bluetooth adapter leaves `on`, every connected device is now
+  reported `disconnected` and auto-reconnect takes over, even if the OS never
+  reports that drop (seen on macOS with two devices connected).
+
 ## 0.7.0
 
 - Added `BleShield.namedClientsWantScan`: true while a named client wants

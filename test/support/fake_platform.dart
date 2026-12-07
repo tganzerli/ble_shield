@@ -142,6 +142,11 @@ class FakeBlePlatform extends BleShieldPlatform {
   /// connected or connecting (cancelling a pending attempt).
   bool disconnectEmitsEvent = true;
 
+  /// As Android with no client left: the disconnect of a device that is not
+  /// connected also emits the event, after the reply. Later calls are answered
+  /// behind it, in channel order.
+  bool disconnectEmitsLate = false;
+
   /// When set, the native `disconnect` throws it (the link is left as is).
   Object? disconnectError;
 
@@ -216,12 +221,15 @@ class FakeBlePlatform extends BleShieldPlatform {
         (was == BleConnectionState.connected ||
             was == BleConnectionState.connecting)) {
       Future<void>.delayed(Duration.zero, () => updateConnection(id, false));
+    } else if (disconnectEmitsLate) {
+      Future<void>.delayed(Duration.zero, () => updateConnection(id, false));
     }
   }
 
   @override
   Future<BleConnectionState> getConnectionState(String deviceId) async {
     calls.add('getConnectionState:$deviceId');
+    if (disconnectEmitsLate) await Future<void>.delayed(Duration.zero);
     return states[deviceId.toLowerCase()] ?? BleConnectionState.disconnected;
   }
 

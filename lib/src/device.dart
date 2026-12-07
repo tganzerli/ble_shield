@@ -104,6 +104,19 @@ class ShieldDevice {
     if (!change.isConnected && wasConnected) _onDropped();
   }
 
+  /// The adapter left `on`: reports the drop of a link the OS may stay silent
+  /// about. Its own event, before or after, changes nothing.
+  void _onAdapterLost() {
+    if (_disposed) return;
+    // A client of an earlier link may survive natively, even when the OS did
+    // report the drop (Android keeps the autoConnect one). Released before the
+    // next connect: nothing answers while the adapter is gone.
+    if (_connectionEpoch > 0) _needsRelease = true;
+    if (!isConnected) return;
+    _onConnectionChange(
+        BleConnectionChange(deviceId: remoteId, isConnected: false));
+  }
+
   void _setConnected(bool connected) {
     _state.set(
         connected ? ConnectionState.connected : ConnectionState.disconnected);
@@ -296,6 +309,10 @@ class ShieldDevice {
 
   /// Native connect; caller holds the GATT lock.
   Future<void> _connectLocked(Duration timeout, int generation) async {
+    if (_needsRelease) {
+      await _releaseStale();
+      if (generation != _connectGeneration) throw _cancelledConnect();
+    }
     _lastFailure = null;
     try {
       await BleShieldNative.connect(
@@ -378,6 +395,20 @@ class ShieldDevice {
           timeout: _shield.releaseTimeout);
     } catch (_) {
       // The native layer already swallows and logs disconnect failures.
+    }
+  }
+
+  /// Releases what [_needsRelease] marked, before a connect.
+  Future<void> _releaseStale() async {
+    _needsRelease = false;
+    await _releaseNative();
+    // With no client left, Android answers the disconnect before it posts the
+    // event, which would then end the next connect. One more round trip lets
+    // the event arrive first.
+    try {
+      await BleShieldNative.getConnectionState(remoteId);
+    } catch (_) {
+      // Only the ordering matters.
     }
   }
 
@@ -487,8 +518,8 @@ class ShieldDevice {
   /// Origin of the request pending in the OS (valid while [_attemptPending]).
   ReconnectOrigin _pendingOrigin = ReconnectOrigin.kick;
 
-  /// A pending request was forgotten (adapter cycled) and may still exist
-  /// natively; release it before issuing another.
+  /// A pending request or a link was forgotten (adapter lost) and may still
+  /// exist natively; release it before connecting again.
   bool _needsRelease = false;
   int _attemptGeneration = 0;
 
@@ -597,10 +628,7 @@ class ShieldDevice {
     final generation = ++_attemptGeneration;
     final outcome = Completer<Object?>(); // null = connected
     try {
-      if (_needsRelease) {
-        _needsRelease = false;
-        await _releaseNative();
-      }
+      if (_needsRelease) await _releaseStale();
       await _shield._mutex.protect(() async {
         if (generation != _attemptGeneration || _disposed) return;
         // The request is issued synchronously by the native layer; the lock is
@@ -682,8 +710,9 @@ class ShieldDevice {
   void _onDispose() {
     _cancelArmed(ReconnectSkipReason.disposed);
     _attemptGeneration++;
-    if (_attemptPending) {
+    if (_attemptPending || _needsRelease) {
       _attemptPending = false;
+      _needsRelease = false;
       unawaited(_releaseNative());
     }
     unawaited(_reconnectEvents.close());

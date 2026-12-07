@@ -436,13 +436,20 @@ class BleShield {
     final wasOn = _adapter.value == AdapterState.on;
     _adapter.set(state);
     final isOn = state == AdapterState.on;
+    // `unknown` is the manager's start-up state on Apple, not a loss.
+    final lost = state != AdapterState.on && state != AdapterState.unknown;
+    if (lost) {
+      // No link survives the adapter, and the OS does not report every drop.
+      _knownConnected.clear();
+      for (final d in _devices.values.toList()) {
+        d._onAdapterLost();
+      }
+    }
     if (wasOn != isOn && (isOn || state != AdapterState.unknown)) {
       for (final d in _devices.values.toList()) {
         d._onAdapterChanged(isOn);
       }
     }
-    // `unknown` is the manager's start-up state on Apple, not a loss.
-    final lost = state != AdapterState.on && state != AdapterState.unknown;
     if (lost && _anyLeaseActive) {
       _failScan(ShieldError(
         ShieldErrorCode.adapterOff,

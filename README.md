@@ -318,6 +318,11 @@ attempt is skipped if meanwhile the device connected, `disconnect` was called,
 the device was disposed, auto-reconnect was turned off or the adapter is not
 `on`. A failed attempt is reported as `failed` and re-armed.
 
+When the adapter leaves `on` (`unknown` aside), every connected device is
+reported `disconnected`, whether or not the OS reports its drop, and that drop
+arms reconnection like any other. A GATT operation already running on such a
+device may still wait for `gattTimeout`.
+
 The attempt is a pending OS request with no timeout:
 
 - **Android:** a native `autoConnect` request. It survives the screen being

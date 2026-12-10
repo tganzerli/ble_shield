@@ -383,6 +383,151 @@ void main() {
     });
   });
 
+  // A device that repeats UUIDs.
+  group('attributes that share a UUID', () {
+    late FakeWebCharacteristic s1c1, s1c2, s2c1;
+    late FakeWebDescriptor d1, d2;
+
+    setUp(() async {
+      d1 = FakeWebDescriptor(_dsc)..value = Uint8List.fromList([0xd1]);
+      d2 = FakeWebDescriptor(_dsc)..value = Uint8List.fromList([0xd2]);
+      s1c1 = FakeWebCharacteristic(_chr, descriptors: [d1, d2])
+        ..value = Uint8List.fromList([11]);
+      s1c2 = FakeWebCharacteristic(_chr)..value = Uint8List.fromList([12]);
+      s2c1 = FakeWebCharacteristic(_chr)..value = Uint8List.fromList([21]);
+      device = FakeWebDevice(_id, services: [
+        FakeWebService(_svc, [s1c1, s1c2]),
+        FakeWebService(_svc, [s2c1]),
+      ]);
+      await pick();
+      await web.connect(_id);
+    });
+
+    BleAttributeRef ref(int service, int characteristic, [int? descriptor]) =>
+        BleAttributeRef(
+          service: _svc,
+          serviceInstanceId: service,
+          characteristic: _chr,
+          characteristicInstanceId: characteristic,
+          descriptor: descriptor == null ? null : _dsc,
+          descriptorInstanceId: descriptor,
+        );
+
+    test('discovery reports indexes as instance ids', () async {
+      expect(web.supportsAttributeInstanceIds, isTrue);
+      final services = await web.discoverServices(_id, true);
+      expect(services.map((s) => s.instanceId), [0, 1]);
+      expect(services[0].characteristics.map((c) => c.instanceId), [0, 1]);
+      expect(services[1].characteristics.single.instanceId, 0);
+      expect(
+          services[0].characteristics[0].descriptors.map((d) => d.instanceId),
+          [0, 1]);
+    });
+
+    test('read, write and descriptors reach their own attribute', () async {
+      expect(await web.readValueOf(_id, ref(0, 0)), [11]);
+      expect(await web.readValueOf(_id, ref(0, 1)), [12]);
+      expect(await web.readValueOf(_id, ref(1, 0)), [21]);
+      await web.writeValueOf(_id, ref(0, 1), Uint8List.fromList([9]),
+          BleOutputProperty.withResponse);
+      expect(s1c2.writes.single.$1, [9]);
+      expect(s1c1.writes, isEmpty);
+      expect(await web.readDescriptorValueOf(_id, ref(0, 0, 1)), [0xd2]);
+      await web.writeDescriptorValueOf(
+          _id, ref(0, 0, 0), Uint8List.fromList([1]));
+      expect(d1.value, [1]);
+      expect(d2.value, [0xd2]);
+    });
+
+    test('without ids, the first attribute with the UUID', () async {
+      expect(await web.readValue(_id, _svc, _chr), [11]);
+      expect(await web.readDescriptorValue(_id, _svc, _chr, _dsc), [0xd1]);
+    });
+
+    test('an index past the list or of another UUID: characteristicNotFound',
+        () async {
+      await expectLater(web.readValueOf(_id, ref(0, 2)),
+          throwsA(_code(BleShieldNativeErrorCode.characteristicNotFound)));
+      await expectLater(web.readValueOf(_id, ref(2, 0)),
+          throwsA(_code(BleShieldNativeErrorCode.characteristicNotFound)));
+      await expectLater(
+          web.readValueOf(
+              _id,
+              const BleAttributeRef(
+                  service: _svc,
+                  serviceInstanceId: 0,
+                  characteristic: '00002a38-0000-1000-8000-00805f9b34fb',
+                  characteristicInstanceId: 0)),
+          throwsA(_code(BleShieldNativeErrorCode.characteristicNotFound)));
+      await expectLater(web.readDescriptorValueOf(_id, ref(0, 0, 2)),
+          throwsA(_code(BleShieldNativeErrorCode.characteristicNotFound)));
+    });
+
+    test('notifications are kept apart and carry the ids', () async {
+      final values = <BleCharacteristicValue>[];
+      final sub = web.characteristicValues.listen(values.add);
+      await web.setNotifiableOf(_id, ref(0, 1), BleInputProperty.notification);
+      await web.setNotifiableOf(_id, ref(1, 0), BleInputProperty.notification);
+      s1c2.notify([1]);
+      s2c1.notify([2]);
+      s1c1.notify([3]); // not subscribed
+      await pumpEventQueue();
+      expect(
+          values.map((v) => (
+                v.serviceId,
+                v.serviceInstanceId,
+                v.characteristicInstanceId,
+                v.value.first
+              )),
+          [
+            (_svc, 0, 1, 1),
+            (_svc, 1, 0, 2),
+          ]);
+
+      // Disabling one leaves the twin subscribed.
+      await web.setNotifiableOf(_id, ref(0, 1), BleInputProperty.disabled);
+      expect(s1c2.notifying, isFalse);
+      expect(s2c1.notifying, isTrue);
+      s2c1.notify([4]);
+      s1c2.notify([5]);
+      await pumpEventQueue();
+      expect(values.last.value, [4]);
+      expect(values, hasLength(3));
+      await sub.cancel();
+    });
+
+    test('subscribing an instance again does not deliver twice', () async {
+      final values = <BleCharacteristicValue>[];
+      final sub = web.characteristicValues.listen(values.add);
+      await web.setNotifiableOf(_id, ref(0, 1), BleInputProperty.notification);
+      await web.setNotifiableOf(_id, ref(0, 1), BleInputProperty.notification);
+      s1c2.notify([1]);
+      await pumpEventQueue();
+      expect(values, hasLength(1));
+      await sub.cancel();
+    });
+
+    test('a drop cancels the subscriptions of both twins', () async {
+      final values = <BleCharacteristicValue>[];
+      final sub = web.characteristicValues.listen(values.add);
+      await web.setNotifiableOf(_id, ref(0, 0), BleInputProperty.notification);
+      await web.setNotifiableOf(_id, ref(0, 1), BleInputProperty.notification);
+      device.drop();
+      await pumpEventQueue();
+      s1c1.notify([1]);
+      s1c2.notify([2]);
+      await pumpEventQueue();
+      expect(values, isEmpty);
+      await sub.cancel();
+    });
+
+    test('a descriptor call that names no descriptor: characteristicNotFound',
+        () async {
+      await expectLater(web.readDescriptorValueOf(_id, ref(0, 0)),
+          throwsA(_code(BleShieldNativeErrorCode.characteristicNotFound)));
+    });
+  });
+
   group('unsupported on web', () {
     final calls = <String, Future<Object?> Function(BleShieldNativeWeb)>{
       'requestMtu': (w) => w.requestMtu(_id, 247),

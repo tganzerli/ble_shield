@@ -38,6 +38,11 @@ class BleShieldNative {
   /// ([BleShieldNativePlatform.supportsEnableBluetooth]).
   static bool get supportsEnableBluetooth => _platform.supportsEnableBluetooth;
 
+  /// Whether the platform tells apart attributes that share a UUID
+  /// ([BleShieldNativePlatform.supportsAttributeInstanceIds]).
+  static bool get supportsAttributeInstanceIds =>
+      _platform.supportsAttributeInstanceIds;
+
   /// Set global timeout for all commands.
   /// Default timeout is 10 seconds.
   ///
@@ -102,6 +107,11 @@ class BleShieldNative {
     String characteristicId,
   ) =>
       _platform.characteristicValueStream(deviceId, characteristicId);
+
+  /// Every characteristic value with the identity the platform reported
+  /// ([BleShieldNativePlatform.characteristicValues]).
+  static Stream<BleCharacteristicValue> get characteristicValues =>
+      _platform.characteristicValues;
 
   /// Pairing state stream
   static Stream<bool> pairingStateStream(String deviceId) =>
@@ -468,6 +478,8 @@ class BleShieldNative {
     String characteristic, {
     Duration? timeout,
     String? queueId,
+    int? serviceInstanceId,
+    int? characteristicInstanceId,
   }) async {
     return _sendBleInputPropertyCommand(
       deviceId,
@@ -476,6 +488,8 @@ class BleShieldNative {
       BleInputProperty.notification,
       timeout: timeout,
       queueId: queueId,
+      serviceInstanceId: serviceInstanceId,
+      characteristicInstanceId: characteristicInstanceId,
     );
   }
 
@@ -488,6 +502,8 @@ class BleShieldNative {
     String characteristic, {
     Duration? timeout,
     String? queueId,
+    int? serviceInstanceId,
+    int? characteristicInstanceId,
   }) async {
     return _sendBleInputPropertyCommand(
       deviceId,
@@ -496,6 +512,8 @@ class BleShieldNative {
       BleInputProperty.indication,
       timeout: timeout,
       queueId: queueId,
+      serviceInstanceId: serviceInstanceId,
+      characteristicInstanceId: characteristicInstanceId,
     );
   }
 
@@ -506,6 +524,8 @@ class BleShieldNative {
     String characteristic, {
     Duration? timeout,
     String? queueId,
+    int? serviceInstanceId,
+    int? characteristicInstanceId,
   }) async {
     return _sendBleInputPropertyCommand(
       deviceId,
@@ -514,6 +534,8 @@ class BleShieldNative {
       BleInputProperty.disabled,
       timeout: timeout,
       queueId: queueId,
+      serviceInstanceId: serviceInstanceId,
+      characteristicInstanceId: characteristicInstanceId,
     );
   }
 
@@ -547,18 +569,27 @@ class BleShieldNative {
 
   /// Read a characteristic value.
   /// On iOS and MacOS this command will also trigger [onValueChange] listener.
+  ///
+  /// The instance ids pick one attribute among those sharing a UUID (see
+  /// [BleAttributeRef]); the same holds for the other GATT calls.
   static Future<Uint8List> read(
     String deviceId,
     String service,
     String characteristic, {
     Duration? timeout,
     String? queueId,
+    int? serviceInstanceId,
+    int? characteristicInstanceId,
   }) async {
     return await _bleCommandQueue.queueCommand(
-      () => _platform.readValue(
+      () => _platform.readValueOf(
         deviceId,
-        BleUuidParser.string(service),
-        BleUuidParser.string(characteristic),
+        BleAttributeRef(
+          service: BleUuidParser.string(service),
+          serviceInstanceId: serviceInstanceId,
+          characteristic: BleUuidParser.string(characteristic),
+          characteristicInstanceId: characteristicInstanceId,
+        ),
         timeout: timeout ?? _bleCommandQueue.timeout,
       ),
       timeout: timeout,
@@ -575,13 +606,21 @@ class BleShieldNative {
     String descriptor, {
     Duration? timeout,
     String? queueId,
+    int? serviceInstanceId,
+    int? characteristicInstanceId,
+    int? descriptorInstanceId,
   }) async {
     return await _bleCommandQueue.queueCommand(
-      () => _platform.readDescriptorValue(
+      () => _platform.readDescriptorValueOf(
         deviceId,
-        BleUuidParser.string(service),
-        BleUuidParser.string(characteristic),
-        BleUuidParser.string(descriptor),
+        BleAttributeRef(
+          service: BleUuidParser.string(service),
+          serviceInstanceId: serviceInstanceId,
+          characteristic: BleUuidParser.string(characteristic),
+          characteristicInstanceId: characteristicInstanceId,
+          descriptor: BleUuidParser.string(descriptor),
+          descriptorInstanceId: descriptorInstanceId,
+        ),
         timeout: timeout ?? _bleCommandQueue.timeout,
       ),
       timeout: timeout,
@@ -600,12 +639,18 @@ class BleShieldNative {
     bool withoutResponse = false,
     Duration? timeout,
     String? queueId,
+    int? serviceInstanceId,
+    int? characteristicInstanceId,
   }) async {
     await _bleCommandQueue.queueCommand(
-      () => _platform.writeValue(
+      () => _platform.writeValueOf(
         deviceId,
-        BleUuidParser.string(service),
-        BleUuidParser.string(characteristic),
+        BleAttributeRef(
+          service: BleUuidParser.string(service),
+          serviceInstanceId: serviceInstanceId,
+          characteristic: BleUuidParser.string(characteristic),
+          characteristicInstanceId: characteristicInstanceId,
+        ),
         value,
         withoutResponse
             ? BleOutputProperty.withoutResponse
@@ -626,13 +671,21 @@ class BleShieldNative {
     Uint8List value, {
     Duration? timeout,
     String? queueId,
+    int? serviceInstanceId,
+    int? characteristicInstanceId,
+    int? descriptorInstanceId,
   }) async {
     await _bleCommandQueue.queueCommand(
-      () => _platform.writeDescriptorValue(
+      () => _platform.writeDescriptorValueOf(
         deviceId,
-        BleUuidParser.string(service),
-        BleUuidParser.string(characteristic),
-        BleUuidParser.string(descriptor),
+        BleAttributeRef(
+          service: BleUuidParser.string(service),
+          serviceInstanceId: serviceInstanceId,
+          characteristic: BleUuidParser.string(characteristic),
+          characteristicInstanceId: characteristicInstanceId,
+          descriptor: BleUuidParser.string(descriptor),
+          descriptorInstanceId: descriptorInstanceId,
+        ),
         value,
       ),
       timeout: timeout,
@@ -1046,14 +1099,17 @@ class BleShieldNative {
     BleInputProperty bleInputProperty, {
     Duration? timeout,
     String? queueId,
+    int? serviceInstanceId,
+    int? characteristicInstanceId,
   }) async {
+    final ref = BleAttributeRef(
+      service: BleUuidParser.string(service),
+      serviceInstanceId: serviceInstanceId,
+      characteristic: BleUuidParser.string(characteristic),
+      characteristicInstanceId: characteristicInstanceId,
+    );
     await _bleCommandQueue.queueCommand(
-      () => _platform.setNotifiable(
-        deviceId,
-        BleUuidParser.string(service),
-        BleUuidParser.string(characteristic),
-        bleInputProperty,
-      ),
+      () => _platform.setNotifiableOf(deviceId, ref, bleInputProperty),
       deviceId: deviceId,
       timeout: timeout,
       queueId: queueId,
@@ -1062,6 +1118,7 @@ class BleShieldNative {
       canonicalDeviceId(deviceId),
       characteristic,
       bleInputProperty != BleInputProperty.disabled,
+      ref: ref,
     );
   }
 

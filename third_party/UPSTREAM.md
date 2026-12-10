@@ -75,6 +75,9 @@ Vendored Dart keeps upstream's lint set (`analysis_options.yaml` written into
 | `feat(windows): report scan failures and MTU changes` | `onScanFailed` from the advertisement watcher's `Stopped` event when `Error()` is not `Success` (handler removed before every requested `Stop()`); `onMtuChanged` on connect and on every `GattSession.MaxPduSizeChanged`, the session kept in `BluetoothDeviceAgent` and released in `DisposeConnectionAsync` | parity with Android: upstream Windows emits neither callback |
 | `feat(platform): allow turnOn on platforms that enable Bluetooth by themselves` | The platform interface gains `supportsEnableBluetooth` (with a body, `false`) | lets a registered platform such as `ble_shield_linux` run `BleShield.turnOn()` |
 | `fix(android): keep one GATT client per device` | `connect()` reuses a pending autoConnect or closes the previous client before `connectGatt`; late events from a replaced client ignored; `GattRegistry.put` returns the replaced client; discovery-only client closed on every path | orphan clients with live connections |
+| `feat(native): address GATT attributes that share a UUID by instance id` | Pigeon: `int? instanceId` on the service, characteristic and descriptor models; trailing nullable instance ids on `setNotifiable`, `readValue`, `readDescriptorValue`, `writeValue`, `writeDescriptorValue`; `onValueChanged` gains `serviceId` and the instance ids. The platform interface gains `supportsAttributeInstanceIds`, the `…Of` methods taking a `BleAttributeRef`, `characteristicValues` and `updateAttributeValue` (all with a body; `updateCharacteristicValue` delegates); the models gain optional `instanceId`. Android resolves, matches pending futures and reports by `getInstanceId()` (descriptor: its index); Windows accepts and ignores the ids | a device that repeats a UUID left the second attribute unreachable and mixed notifications (public-api 3.15) |
+| `feat(darwin): address GATT attributes that share a UUID by synthetic instance id` | Discovery tracks progress per CoreBluetooth object (not per service UUID) and reports each attribute's index in its parent's array as its instance id; `getCharacteristic`/`getDescriptor` resolve by that index (UUID checked); pending read/write/notify/descriptor futures carry the CoreBluetooth object and match callbacks by identity; `onValueChanged` sends the service UUID and the ids; the unused `CBPeripheral.setNotifiable(_:for:of:)` helper is removed | repeated service UUIDs collided in discovery, and twins took each other's replies (public-api 3.15) |
+| `fix(android): take a pending GATT operation out when its call throws` | `writeValue`, `writeDescriptorValue`, `readDescriptorValue` and `readRssi` register their future before the GATT call and remove it on any exception or failed start (as `readValue` already did); a refused argument fails with `ILLEGAL_ARGUMENT` | Android 13+ throws for a value over 512 bytes instead of returning a status: the future stayed in the list, the next callback completed it, and the next operation timed out; a descriptor or RSSI reply could arrive before its future was registered |
 
 ## The Web layer (`lib/src/web/`)
 
@@ -89,8 +92,12 @@ Changes against upstream:
   `notSupported`, and the chooser is `requestDevice` only;
 - browser errors mapped to native codes in one place (`_mapError`), including
   the dismissed chooser (`operationCancelled`);
-- notification subscriptions keyed by `(deviceId, service, characteristic)`
-  instead of a string matched with `contains`;
+- notification subscriptions keyed by `(deviceId, service index,
+  characteristic index)` instead of a string matched with `contains`;
+- instance ids (public-api 3.15): each service, characteristic and descriptor
+  reports its index in the browser's list as its instance id; the `…Of`
+  operations resolve by that index (UUID checked), and notifications carry
+  the service UUID and the ids;
 - `getAvailability() == false` reports `poweredOff` (upstream: `unknown`).
 
 An upstream fix to `universal_ble_web.dart` is ported to these files by hand.

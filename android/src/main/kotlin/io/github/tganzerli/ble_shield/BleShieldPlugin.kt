@@ -419,14 +419,27 @@ class BleShieldPlugin : BleShieldNativePlatformChannel, BluetoothGattCallback(),
     override fun readRssi(deviceId: String, callback: (Result<Long>) -> Unit) {
         try {
             val gatt = gattRegistry.get(deviceId)
-            if (gatt.readRemoteRssi()) {
-                // Pending futures are mutated both here (main thread) and in
-                // onReadRemoteRssi / cleanUpConnection (binder threads), so
-                // every access must hold the list's lock.
+            // Pending futures are mutated both here (main thread) and in
+            // onReadRemoteRssi / cleanUpConnection (binder threads), so every
+            // access must hold the list's lock. Register before the read: its
+            // callback can arrive before readRemoteRssi returns.
+            val future = RssiResultFuture(deviceId, callback)
+            synchronized(rssiResultFutureList) {
+                rssiResultFutureList.add(future)
+            }
+            val started = try {
+                gatt.readRemoteRssi()
+            } catch (e: Exception) {
                 synchronized(rssiResultFutureList) {
-                    rssiResultFutureList.add(RssiResultFuture(deviceId, callback))
+                    if (!rssiResultFutureList.remove(future)) return
                 }
-            } else {
+                callback(Result.failure(gattCallError(e, BleShieldNativeErrorCode.FAILED, "Failed to read RSSI")))
+                return
+            }
+            if (!started) {
+                synchronized(rssiResultFutureList) {
+                    if (!rssiResultFutureList.remove(future)) return
+                }
                 callback(
                     Result.failure(
                         createFlutterError(
@@ -566,11 +579,13 @@ class BleShieldPlugin : BleShieldNativePlatformChannel, BluetoothGattCallback(),
                                     BleShieldNativeCharacteristic(
                                         uuid = char.uuid.toString(),
                                         properties = char.getPropertiesList(),
-                                        descriptors = if (future.withDescriptors) char.descriptors.map { descriptor ->
-                                            BleShieldNativeDescriptor(descriptor.uuid.toString())
-                                        } else listOf()
+                                        descriptors = if (future.withDescriptors) char.descriptors.mapIndexed { index, descriptor ->
+                                            BleShieldNativeDescriptor(descriptor.uuid.toString(), index.toLong())
+                                        } else listOf(),
+                                        instanceId = char.instanceId.toLong(),
                                     )
-                                }
+                                },
+                                instanceId = service.instanceId.toLong(),
                             )
                         })
                     } catch (e: Exception) {
@@ -603,13 +618,15 @@ class BleShieldPlugin : BleShieldNativePlatformChannel, BluetoothGattCallback(),
         service: String,
         characteristic: String,
         bleInputProperty: BleInputProperty,
+        serviceInstanceId: Long?,
+        characteristicInstanceId: Long?,
         callback: (Result<Unit>) -> Unit,
     ) {
         try {
-            BleShieldNativeLogger.logDebug("SET_NOTIFY -> $deviceId $service $characteristic input=$bleInputProperty")
+            BleShieldNativeLogger.logDebug("SET_NOTIFY -> $deviceId $service#$serviceInstanceId $characteristic#$characteristicInstanceId input=$bleInputProperty")
             val gatt = gattRegistry.get(deviceId)
             val gattCharacteristic: BluetoothGattCharacteristic? =
-                gatt.getCharacteristic(service, characteristic)
+                gatt.getCharacteristic(service, characteristic, serviceInstanceId, characteristicInstanceId)
 
             if (gattCharacteristic == null) {
                 callback(
@@ -676,7 +693,9 @@ class BleShieldPlugin : BleShieldNativePlatformChannel, BluetoothGattCallback(),
                                 gatt.device.address,
                                 gattCharacteristic.uuid.toString(),
                                 gattCharacteristic.service.uuid.toString(),
-                                callback
+                                serviceInstanceId = gattCharacteristic.service.instanceId,
+                                characteristicInstanceId = gattCharacteristic.instanceId,
+                                result = callback,
                             )
                         )
                     }
@@ -712,12 +731,15 @@ class BleShieldPlugin : BleShieldNativePlatformChannel, BluetoothGattCallback(),
         deviceId: String,
         service: String,
         characteristic: String,
+        serviceInstanceId: Long?,
+        characteristicInstanceId: Long?,
         callback: (Result<ByteArray>) -> Unit,
     ) {
         try {
-            BleShieldNativeLogger.logDebug("READ -> $deviceId $service $characteristic")
+            BleShieldNativeLogger.logDebug("READ -> $deviceId $service#$serviceInstanceId $characteristic#$characteristicInstanceId")
             val gatt = gattRegistry.get(deviceId)
-            val gattCharacteristic = gatt.getCharacteristic(service, characteristic)
+            val gattCharacteristic =
+                gatt.getCharacteristic(service, characteristic, serviceInstanceId, characteristicInstanceId)
             if (gattCharacteristic == null) {
                 callback(
                     Result.failure(
@@ -737,7 +759,9 @@ class BleShieldPlugin : BleShieldNativePlatformChannel, BluetoothGattCallback(),
                 gatt.device.address,
                 gattCharacteristic.uuid.toString(),
                 gattCharacteristic.service.uuid.toString(),
-                callback
+                serviceInstanceId = gattCharacteristic.service.instanceId,
+                characteristicInstanceId = gattCharacteristic.instanceId,
+                result = callback,
             )
             synchronized(readResultFutureList) {
                 readResultFutureList.add(readFuture)
@@ -803,7 +827,8 @@ class BleShieldPlugin : BleShieldNativePlatformChannel, BluetoothGattCallback(),
             future = readResultFutureList.firstOrNull {
                 it.deviceId == deviceId &&
                     it.characteristicId == characteristicId &&
-                    it.serviceId == serviceUuid
+                    it.serviceId == serviceUuid &&
+                    matchesInstance(characteristic, it.serviceInstanceId, it.characteristicInstanceId)
             }
             future?.let { readResultFutureList.remove(it) }
         }
@@ -842,12 +867,15 @@ class BleShieldPlugin : BleShieldNativePlatformChannel, BluetoothGattCallback(),
         characteristic: String,
         value: ByteArray,
         bleOutputProperty: BleOutputProperty,
+        serviceInstanceId: Long?,
+        characteristicInstanceId: Long?,
         callback: (Result<Unit>) -> Unit,
     ) {
         try {
-            BleShieldNativeLogger.logDebug("WRITE -> $deviceId $service $characteristic len=${value.size} property=$bleOutputProperty")
+            BleShieldNativeLogger.logDebug("WRITE -> $deviceId $service#$serviceInstanceId $characteristic#$characteristicInstanceId len=${value.size} property=$bleOutputProperty")
             val gatt = gattRegistry.get(deviceId)
-            val gattCharacteristic = gatt.getCharacteristic(service, characteristic)
+            val gattCharacteristic =
+                gatt.getCharacteristic(service, characteristic, serviceInstanceId, characteristicInstanceId)
             if (gattCharacteristic == null) {
                 callback(
                     Result.failure(
@@ -894,7 +922,9 @@ class BleShieldPlugin : BleShieldNativePlatformChannel, BluetoothGattCallback(),
                 gatt.device.address,
                 gattCharacteristic.uuid.toString(),
                 gattCharacteristic.service.uuid.toString(),
-                callback
+                serviceInstanceId = gattCharacteristic.service.instanceId,
+                characteristicInstanceId = gattCharacteristic.instanceId,
+                result = callback,
             )
 
             // Wait for the result. The list is mutated both here (main thread)
@@ -904,20 +934,33 @@ class BleShieldPlugin : BleShieldNativePlatformChannel, BluetoothGattCallback(),
                 writeResultFutureList.add(writeFuture)
             }
 
-            val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                gatt.writeCharacteristic(gattCharacteristic, value, writeType)
-            } else {
-                @Suppress("DEPRECATION")
-                gattCharacteristic.value = value
-                gattCharacteristic.writeType = writeType
-                @Suppress("DEPRECATION")
-                val status = gatt.writeCharacteristic(gattCharacteristic)
-                if (status) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_FAILURE
+            // Android 13+ throws (e.g. IllegalArgumentException for a value over
+            // 512 bytes) instead of returning a status. The future must leave
+            // the list then, or the next write's callback completes it and
+            // that write times out.
+            val result = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    gatt.writeCharacteristic(gattCharacteristic, value, writeType)
+                } else {
+                    @Suppress("DEPRECATION")
+                    gattCharacteristic.value = value
+                    gattCharacteristic.writeType = writeType
+                    @Suppress("DEPRECATION")
+                    val status = gatt.writeCharacteristic(gattCharacteristic)
+                    if (status) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_FAILURE
+                }
+            } catch (e: Exception) {
+                // A callback or disconnect may already own the reply.
+                synchronized(writeResultFutureList) {
+                    if (!writeResultFutureList.remove(writeFuture)) return
+                }
+                callback(Result.failure(gattCallError(e, BleShieldNativeErrorCode.WRITE_FAILED, "Failed to write")))
+                return
             }
 
             if (result != BluetoothGatt.GATT_SUCCESS) {
                 synchronized(writeResultFutureList) {
-                    writeResultFutureList.remove(writeFuture)
+                    if (!writeResultFutureList.remove(writeFuture)) return
                 }
                 callback(
                     Result.failure(
@@ -940,6 +983,16 @@ class BleShieldPlugin : BleShieldNativePlatformChannel, BluetoothGattCallback(),
     // cleared (a GATT callback racing onDetachedFromEngine) — that would leak
     // the pending Dart await. Fall back to a fresh main-looper handler so the
     // completion is always attempted.
+    // The error for a GATT call that threw: an argument the stack refused
+    // (e.g. a value over 512 bytes) is ILLEGAL_ARGUMENT, anything else
+    // [fallback].
+    private fun gattCallError(e: Exception, fallback: BleShieldNativeErrorCode, message: String) =
+        createFlutterError(
+            if (e is IllegalArgumentException) BleShieldNativeErrorCode.ILLEGAL_ARGUMENT else fallback,
+            message,
+            e.toString(),
+        )
+
     private fun postToMainLooper(action: () -> Unit) {
         (mainThreadHandler ?: Handler(Looper.getMainLooper())).post(action)
     }
@@ -962,7 +1015,8 @@ class BleShieldPlugin : BleShieldNativePlatformChannel, BluetoothGattCallback(),
             future = writeResultFutureList.firstOrNull {
                 it.deviceId == gatt?.device?.address &&
                     it.characteristicId == characteristic.uuid.toString() &&
-                    it.serviceId == characteristic.service?.uuid?.toString()
+                    it.serviceId == characteristic.service?.uuid?.toString() &&
+                    matchesInstance(characteristic, it.serviceInstanceId, it.characteristicInstanceId)
             }
             future?.let { writeResultFutureList.remove(it) }
         }
@@ -999,12 +1053,16 @@ class BleShieldPlugin : BleShieldNativePlatformChannel, BluetoothGattCallback(),
         service: String,
         characteristic: String,
         descriptor: String,
+        serviceInstanceId: Long?,
+        characteristicInstanceId: Long?,
+        descriptorInstanceId: Long?,
         callback: (Result<ByteArray>) -> Unit,
     ) {
         try {
-            BleShieldNativeLogger.logDebug("READ_DESCRIPTOR -> $deviceId $service $characteristic $descriptor")
+            BleShieldNativeLogger.logDebug("READ_DESCRIPTOR -> $deviceId $service#$serviceInstanceId $characteristic#$characteristicInstanceId $descriptor#$descriptorInstanceId")
             val gatt = gattRegistry.get(deviceId)
-            val gattCharacteristic = gatt.getCharacteristic(service, characteristic)
+            val gattCharacteristic =
+                gatt.getCharacteristic(service, characteristic, serviceInstanceId, characteristicInstanceId)
             if (gattCharacteristic == null) {
                 callback(
                     Result.failure(
@@ -1016,7 +1074,7 @@ class BleShieldPlugin : BleShieldNativePlatformChannel, BluetoothGattCallback(),
                 )
                 return
             }
-            val gattDescriptor = gattCharacteristic.getDescriptor(UUID.fromString(descriptor))
+            val gattDescriptor = gattCharacteristic.getDescriptor(descriptor, descriptorInstanceId)
             if (gattDescriptor == null) {
                 callback(
                     Result.failure(
@@ -1028,25 +1086,40 @@ class BleShieldPlugin : BleShieldNativePlatformChannel, BluetoothGattCallback(),
                 )
                 return
             }
-            if (!gatt.readDescriptor(gattDescriptor)) {
+            // Register before issuing the read, as readValue does: a response
+            // arriving before the future is in the list completes nothing and
+            // leaves the Dart call waiting for its timeout.
+            val readFuture = ReadDescriptorResultFuture(
+                gatt.device.address,
+                gattDescriptor.uuid.toString(),
+                gattCharacteristic.uuid.toString(),
+                gattCharacteristic.service.uuid.toString(),
+                serviceInstanceId = gattCharacteristic.service.instanceId,
+                characteristicInstanceId = gattCharacteristic.instanceId,
+                descriptorIndex = gattDescriptor.instanceIndex,
+                result = callback,
+            )
+            synchronized(readDescriptorResultFutureList) {
+                readDescriptorResultFutureList.add(readFuture)
+            }
+            val started = try {
+                gatt.readDescriptor(gattDescriptor)
+            } catch (e: Exception) {
+                synchronized(readDescriptorResultFutureList) {
+                    if (!readDescriptorResultFutureList.remove(readFuture)) return
+                }
+                throw e
+            }
+            if (!started) {
+                synchronized(readDescriptorResultFutureList) {
+                    if (!readDescriptorResultFutureList.remove(readFuture)) return
+                }
                 callback(
                     Result.failure(
                         createFlutterError(
                             BleShieldNativeErrorCode.READ_FAILED,
                             "Failed to read descriptor"
                         )
-                    )
-                )
-                return
-            }
-            synchronized(readDescriptorResultFutureList) {
-                readDescriptorResultFutureList.add(
-                    ReadDescriptorResultFuture(
-                        gatt.device.address,
-                        gattDescriptor.uuid.toString(),
-                        gattCharacteristic.uuid.toString(),
-                        gattCharacteristic.service.uuid.toString(),
-                        callback
                     )
                 )
             }
@@ -1077,7 +1150,9 @@ class BleShieldPlugin : BleShieldNativePlatformChannel, BluetoothGattCallback(),
                 it.deviceId == gatt.device.address &&
                     it.descriptorId == descriptor.uuid.toString() &&
                     it.characteristicId == descriptor.characteristic.uuid.toString() &&
-                    it.serviceId == descriptor.characteristic.service.uuid.toString()
+                    it.serviceId == descriptor.characteristic.service.uuid.toString() &&
+                    matchesInstance(descriptor.characteristic, it.serviceInstanceId, it.characteristicInstanceId) &&
+                    (it.descriptorIndex == null || it.descriptorIndex == descriptor.instanceIndex)
             }
             future?.let { readDescriptorResultFutureList.remove(it) }
         }
@@ -1115,12 +1190,16 @@ class BleShieldPlugin : BleShieldNativePlatformChannel, BluetoothGattCallback(),
         characteristic: String,
         descriptor: String,
         value: ByteArray,
+        serviceInstanceId: Long?,
+        characteristicInstanceId: Long?,
+        descriptorInstanceId: Long?,
         callback: (Result<Unit>) -> Unit,
     ) {
         try {
-            BleShieldNativeLogger.logDebug("WRITE_DESCRIPTOR -> $deviceId $service $characteristic $descriptor len=${value.size}")
+            BleShieldNativeLogger.logDebug("WRITE_DESCRIPTOR -> $deviceId $service#$serviceInstanceId $characteristic#$characteristicInstanceId $descriptor#$descriptorInstanceId len=${value.size}")
             val gatt = gattRegistry.get(deviceId)
-            val gattCharacteristic = gatt.getCharacteristic(service, characteristic)
+            val gattCharacteristic =
+                gatt.getCharacteristic(service, characteristic, serviceInstanceId, characteristicInstanceId)
             if (gattCharacteristic == null) {
                 callback(
                     Result.failure(
@@ -1132,7 +1211,7 @@ class BleShieldPlugin : BleShieldNativePlatformChannel, BluetoothGattCallback(),
                 )
                 return
             }
-            val gattDescriptor = gattCharacteristic.getDescriptor(UUID.fromString(descriptor))
+            val gattDescriptor = gattCharacteristic.getDescriptor(descriptor, descriptorInstanceId)
             if (gattDescriptor == null) {
                 callback(
                     Result.failure(
@@ -1150,25 +1229,37 @@ class BleShieldPlugin : BleShieldNativePlatformChannel, BluetoothGattCallback(),
                 gattDescriptor.uuid.toString(),
                 gattCharacteristic.uuid.toString(),
                 gattCharacteristic.service.uuid.toString(),
-                callback
+                serviceInstanceId = gattCharacteristic.service.instanceId,
+                characteristicInstanceId = gattCharacteristic.instanceId,
+                descriptorIndex = gattDescriptor.instanceIndex,
+                result = callback,
             )
 
             synchronized(writeDescriptorResultFutureList) {
                 writeDescriptorResultFutureList.add(writeFuture)
             }
 
-            val status = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                gatt.writeDescriptor(gattDescriptor, value)
-            } else {
-                @Suppress("DEPRECATION")
-                gattDescriptor.value = value
-                @Suppress("DEPRECATION")
-                if (gatt.writeDescriptor(gattDescriptor)) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_FAILURE
+            // As in writeValue: a throwing call must take its future out.
+            val status = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    gatt.writeDescriptor(gattDescriptor, value)
+                } else {
+                    @Suppress("DEPRECATION")
+                    gattDescriptor.value = value
+                    @Suppress("DEPRECATION")
+                    if (gatt.writeDescriptor(gattDescriptor)) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_FAILURE
+                }
+            } catch (e: Exception) {
+                synchronized(writeDescriptorResultFutureList) {
+                    if (!writeDescriptorResultFutureList.remove(writeFuture)) return
+                }
+                callback(Result.failure(gattCallError(e, BleShieldNativeErrorCode.FAILED, "Failed to write descriptor value")))
+                return
             }
 
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 synchronized(writeDescriptorResultFutureList) {
-                    writeDescriptorResultFutureList.remove(writeFuture)
+                    if (!writeDescriptorResultFutureList.remove(writeFuture)) return
                 }
                 callback(
                     Result.failure(
@@ -1905,7 +1996,10 @@ class BleShieldPlugin : BleShieldNativePlatformChannel, BluetoothGattCallback(),
                 deviceIdArg = gatt.device.address,
                 characteristicIdArg = characteristic.uuid.toString(),
                 valueArg = value,
-                timestampArg = System.currentTimeMillis()
+                timestampArg = System.currentTimeMillis(),
+                serviceIdArg = characteristic.service?.uuid?.toString(),
+                serviceInstanceIdArg = characteristic.service?.instanceId?.toLong(),
+                characteristicInstanceIdArg = characteristic.instanceId.toLong(),
             ) {}
         }
     }
@@ -1926,7 +2020,9 @@ class BleShieldPlugin : BleShieldNativePlatformChannel, BluetoothGattCallback(),
                     it.deviceId == gatt?.device?.address &&
                         it.descriptorId == descriptor.uuid.toString() &&
                         it.characteristicId == descriptor.characteristic?.uuid?.toString() &&
-                        it.serviceId == descriptor.characteristic?.service?.uuid?.toString()
+                        it.serviceId == descriptor.characteristic?.service?.uuid?.toString() &&
+                        matchesInstance(descriptor.characteristic, it.serviceInstanceId, it.characteristicInstanceId) &&
+                        (it.descriptorIndex == null || it.descriptorIndex == descriptor.instanceIndex)
                 }
                 future?.let { writeDescriptorResultFutureList.remove(it) }
             }
@@ -1950,11 +2046,12 @@ class BleShieldPlugin : BleShieldNativePlatformChannel, BluetoothGattCallback(),
         }
 
         if (descriptor?.uuid.toString() == ccdCharacteristic.toString()) {
-            val char: String? = descriptor?.characteristic?.uuid?.toString()
-            val service: String? = descriptor?.characteristic?.service?.uuid?.toString()
+            val gattCharacteristic = descriptor?.characteristic
+            val char: String? = gattCharacteristic?.uuid?.toString()
+            val service: String? = gattCharacteristic?.service?.uuid?.toString()
             val deviceId: String? = gatt?.device?.address
             if (deviceId != null && char != null && service != null) {
-                updateSubscriptionState(deviceId, char, service, status)
+                updateSubscriptionState(deviceId, char, service, status, gattCharacteristic)
             }
         }
     }
@@ -1964,6 +2061,7 @@ class BleShieldPlugin : BleShieldNativePlatformChannel, BluetoothGattCallback(),
         characteristic: String,
         service: String,
         status: Int,
+        gattCharacteristic: BluetoothGattCharacteristic? = null,
     ) {
         // Runs on a binder thread (the CCCD write callback): match and remove
         // under the lock, then complete on the main thread, where
@@ -1973,7 +2071,9 @@ class BleShieldPlugin : BleShieldNativePlatformChannel, BluetoothGattCallback(),
             future = subscriptionResultFutureList.firstOrNull {
                 it.deviceId == deviceId &&
                     it.characteristicId == characteristic &&
-                    it.serviceId == service
+                    it.serviceId == service &&
+                    (gattCharacteristic == null ||
+                        matchesInstance(gattCharacteristic, it.serviceInstanceId, it.characteristicInstanceId))
             }
             future?.let { subscriptionResultFutureList.remove(it) }
         }

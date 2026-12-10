@@ -7,6 +7,7 @@ export 'src/ble_shield.dart'
         BleShield,
         BleShieldClient,
         ShieldCharacteristic,
+        ShieldDescriptor,
         ShieldDevice,
         ShieldService;
 export 'src/errors.dart' show ShieldError, ShieldErrorCode;

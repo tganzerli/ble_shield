@@ -368,14 +368,17 @@ private class BleCentralDarwin: NSObject, BleShieldNativePlatformChannel, BleShi
     discovery.startDiscovery()
   }
 
-  func setNotifiable(deviceId: String, service: String, characteristic: String, bleInputProperty: BleInputProperty, completion: @escaping (Result<Void, any Error>) -> Void) {
+  // The GATT calls take the synthetic instance ids the discovery reported
+  // (indexes, see `Array.attribute(_:instanceId:)`); without them they resolve
+  // by UUID, as before.
+  func setNotifiable(deviceId: String, service: String, characteristic: String, bleInputProperty: BleInputProperty, serviceInstanceId: Int64?, characteristicInstanceId: Int64?, completion: @escaping (Result<Void, any Error>) -> Void) {
     BleShieldNativeLogger.shared.logDebug("SET_NOTIFY -> \(deviceId) \(service) \(characteristic) input=\(bleInputProperty)")
     guard let peripheral = peripheralCache.find(deviceId, manager: manager) else {
       completion(Result.failure(createFlutterError(code: .deviceNotFound, message: "Unknown deviceId:\(deviceId)")))
       return
     }
 
-    guard let gattCharacteristic = peripheral.getCharacteristic(characteristic, of: service) else {
+    guard let gattCharacteristic = peripheral.getCharacteristic(characteristic, of: service, serviceInstanceId: serviceInstanceId, characteristicInstanceId: characteristicInstanceId) else {
       completion(Result.failure(createFlutterError(code: .characteristicNotFound, message: "Unknown characteristic:\(characteristic)")))
       return
     }
@@ -392,16 +395,16 @@ private class BleCentralDarwin: NSObject, BleShieldNativePlatformChannel, BleShi
 
     let shouldNotify = bleInputProperty != .disabled
     peripheral.setNotifyValue(shouldNotify, for: gattCharacteristic)
-    characteristicNotifyFutures.append(CharacteristicNotifyFuture(deviceId: deviceId, characteristicId: gattCharacteristic.uuid.uuidStr, serviceId: gattCharacteristic.service?.uuid.uuidStr, result: completion))
+    characteristicNotifyFutures.append(CharacteristicNotifyFuture(deviceId: deviceId, target: gattCharacteristic, characteristicId: gattCharacteristic.uuid.uuidStr, serviceId: gattCharacteristic.service?.uuid.uuidStr, result: completion))
   }
 
-  func readValue(deviceId: String, service: String, characteristic: String, completion: @escaping (Result<FlutterStandardTypedData, Error>) -> Void) {
+  func readValue(deviceId: String, service: String, characteristic: String, serviceInstanceId: Int64?, characteristicInstanceId: Int64?, completion: @escaping (Result<FlutterStandardTypedData, Error>) -> Void) {
     BleShieldNativeLogger.shared.logDebug("READ -> \(deviceId) \(service) \(characteristic)")
     guard let peripheral = peripheralCache.find(deviceId, manager: manager) else {
       completion(Result.failure(createFlutterError(code: .deviceNotFound, message: "Unknown deviceId:\(self)")))
       return
     }
-    guard let gattCharacteristic = peripheral.getCharacteristic(characteristic, of: service) else {
+    guard let gattCharacteristic = peripheral.getCharacteristic(characteristic, of: service, serviceInstanceId: serviceInstanceId, characteristicInstanceId: characteristicInstanceId) else {
       completion(Result.failure(createFlutterError(code: .characteristicNotFound, message: "Unknown characteristic:\(characteristic)")))
       return
     }
@@ -410,16 +413,16 @@ private class BleCentralDarwin: NSObject, BleShieldNativePlatformChannel, BleShi
       return
     }
     peripheral.readValue(for: gattCharacteristic)
-    characteristicReadFutures.append(CharacteristicReadFuture(deviceId: deviceId, characteristicId: gattCharacteristic.uuid.uuidStr, serviceId: gattCharacteristic.service?.uuid.uuidStr, result: completion))
+    characteristicReadFutures.append(CharacteristicReadFuture(deviceId: deviceId, target: gattCharacteristic, characteristicId: gattCharacteristic.uuid.uuidStr, serviceId: gattCharacteristic.service?.uuid.uuidStr, result: completion))
   }
 
-  func writeValue(deviceId: String, service: String, characteristic: String, value: FlutterStandardTypedData, bleOutputProperty: BleOutputProperty, completion: @escaping (Result<Void, Error>) -> Void) {
+  func writeValue(deviceId: String, service: String, characteristic: String, value: FlutterStandardTypedData, bleOutputProperty: BleOutputProperty, serviceInstanceId: Int64?, characteristicInstanceId: Int64?, completion: @escaping (Result<Void, Error>) -> Void) {
     BleShieldNativeLogger.shared.logDebug("WRITE -> \(deviceId) \(service) \(characteristic) len=\(value.data.count) property=\(bleOutputProperty)")
     guard let peripheral = peripheralCache.find(deviceId, manager: manager) else {
       completion(Result.failure(createFlutterError(code: .deviceNotFound, message: "Unknown deviceId:\(self)")))
       return
     }
-    guard let gattCharacteristic = peripheral.getCharacteristic(characteristic, of: service) else {
+    guard let gattCharacteristic = peripheral.getCharacteristic(characteristic, of: service, serviceInstanceId: serviceInstanceId, characteristicInstanceId: characteristicInstanceId) else {
       completion(Result.failure(createFlutterError(code: .characteristicNotFound, message: "Unknown characteristic:\(characteristic)")))
       return
     }
@@ -434,7 +437,7 @@ private class BleCentralDarwin: NSObject, BleShieldNativePlatformChannel, BleShi
         completion(Result.failure(createFlutterError(code: .characteristicDoesNotSupportWrite, message: "Characteristic does not support write withResponse")))
         return
       }
-      characteristicWriteFutures.append(CharacteristicWriteFuture(deviceId: deviceId, characteristicId: gattCharacteristic.uuid.uuidStr, serviceId: gattCharacteristic.service?.uuid.uuidStr, result: completion))
+      characteristicWriteFutures.append(CharacteristicWriteFuture(deviceId: deviceId, target: gattCharacteristic, characteristicId: gattCharacteristic.uuid.uuidStr, serviceId: gattCharacteristic.service?.uuid.uuidStr, result: completion))
       peripheral.writeValue(value.data, for: gattCharacteristic, type: .withResponse)
     case .withoutResponse:
       guard gattCharacteristic.properties.contains(.writeWithoutResponse) else {
@@ -458,19 +461,20 @@ private class BleCentralDarwin: NSObject, BleShieldNativePlatformChannel, BleShi
     }
   }
 
-  func readDescriptorValue(deviceId: String, service: String, characteristic: String, descriptor: String, completion: @escaping (Result<FlutterStandardTypedData, Error>) -> Void) {
+  func readDescriptorValue(deviceId: String, service: String, characteristic: String, descriptor: String, serviceInstanceId: Int64?, characteristicInstanceId: Int64?, descriptorInstanceId: Int64?, completion: @escaping (Result<FlutterStandardTypedData, Error>) -> Void) {
     BleShieldNativeLogger.shared.logDebug("READ_DESCRIPTOR -> \(deviceId) \(service) \(characteristic) \(descriptor)")
     guard let peripheral = peripheralCache.find(deviceId, manager: manager) else {
       completion(Result.failure(createFlutterError(code: .deviceNotFound, message: "Unknown deviceId:\(deviceId)")))
       return
     }
-    guard let gattDescriptor = peripheral.getDescriptor(descriptor, for: characteristic, of: service) else {
+    guard let gattDescriptor = peripheral.getDescriptor(descriptor, for: characteristic, of: service, serviceInstanceId: serviceInstanceId, characteristicInstanceId: characteristicInstanceId, descriptorInstanceId: descriptorInstanceId) else {
       completion(Result.failure(createFlutterError(code: .characteristicNotFound, message: "Descriptor not found:\(descriptor)")))
       return
     }
     peripheral.readValue(for: gattDescriptor)
     descriptorReadFutures.append(DescriptorReadFuture(
       deviceId: deviceId,
+      target: gattDescriptor,
       descriptorId: gattDescriptor.uuid.uuidStr,
       characteristicId: gattDescriptor.characteristic?.uuid.uuidStr ?? characteristic,
       serviceId: gattDescriptor.characteristic?.service?.uuid.uuidStr ?? service,
@@ -478,13 +482,13 @@ private class BleCentralDarwin: NSObject, BleShieldNativePlatformChannel, BleShi
     ))
   }
 
-  func writeDescriptorValue(deviceId: String, service: String, characteristic: String, descriptor: String, value: FlutterStandardTypedData, completion: @escaping (Result<Void, Error>) -> Void) {
+  func writeDescriptorValue(deviceId: String, service: String, characteristic: String, descriptor: String, value: FlutterStandardTypedData, serviceInstanceId: Int64?, characteristicInstanceId: Int64?, descriptorInstanceId: Int64?, completion: @escaping (Result<Void, Error>) -> Void) {
     BleShieldNativeLogger.shared.logDebug("WRITE_DESCRIPTOR -> \(deviceId) \(service) \(characteristic) \(descriptor) len=\(value.data.count)")
     guard let peripheral = peripheralCache.find(deviceId, manager: manager) else {
       completion(Result.failure(createFlutterError(code: .deviceNotFound, message: "Unknown deviceId:\(deviceId)")))
       return
     }
-    guard let gattDescriptor = peripheral.getDescriptor(descriptor, for: characteristic, of: service) else {
+    guard let gattDescriptor = peripheral.getDescriptor(descriptor, for: characteristic, of: service, serviceInstanceId: serviceInstanceId, characteristicInstanceId: characteristicInstanceId, descriptorInstanceId: descriptorInstanceId) else {
       completion(Result.failure(createFlutterError(code: .characteristicNotFound, message: "Descriptor not found:\(descriptor)")))
       return
     }
@@ -502,6 +506,7 @@ private class BleCentralDarwin: NSObject, BleShieldNativePlatformChannel, BleShi
       peripheral.setNotifyValue(enable, for: gattCharacteristic)
       characteristicNotifyFutures.append(CharacteristicNotifyFuture(
         deviceId: deviceId,
+        target: gattCharacteristic,
         characteristicId: gattCharacteristic.uuid.uuidStr,
         serviceId: gattCharacteristic.service?.uuid.uuidStr,
         result: completion
@@ -512,6 +517,7 @@ private class BleCentralDarwin: NSObject, BleShieldNativePlatformChannel, BleShi
     peripheral.writeValue(value.data, for: gattDescriptor)
     descriptorWriteFutures.append(DescriptorWriteFuture(
       deviceId: deviceId,
+      target: gattDescriptor,
       descriptorId: gattDescriptor.uuid.uuidStr,
       characteristicId: gattDescriptor.characteristic?.uuid.uuidStr ?? characteristic,
       serviceId: gattDescriptor.characteristic?.service?.uuid.uuidStr ?? service,
@@ -792,9 +798,7 @@ private class BleCentralDarwin: NSObject, BleShieldNativePlatformChannel, BleShi
 
   public func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
     guard let index = characteristicWriteFutures.firstIndex(where: {
-      $0.deviceId == peripheral.uuid.uuidString &&
-        $0.characteristicId == characteristic.uuid.uuidStr &&
-        $0.serviceId == characteristic.service?.uuid.uuidStr
+      $0.deviceId == peripheral.uuid.uuidString && $0.isFor(characteristic)
     }) else {
       return
     }
@@ -810,10 +814,7 @@ private class BleCentralDarwin: NSObject, BleShieldNativePlatformChannel, BleShi
 
   public func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor descriptor: CBDescriptor, error: Error?) {
     guard let future = descriptorReadFutures.popFirst(where: {
-      $0.deviceId == peripheral.uuid.uuidString &&
-        $0.descriptorId == descriptor.uuid.uuidStr &&
-        $0.characteristicId == descriptor.characteristic?.uuid.uuidStr &&
-        $0.serviceId == descriptor.characteristic?.service?.uuid.uuidStr
+      $0.deviceId == peripheral.uuid.uuidString && $0.isFor(descriptor)
     }) else {
       return
     }
@@ -839,10 +840,7 @@ private class BleCentralDarwin: NSObject, BleShieldNativePlatformChannel, BleShi
 
   public func peripheral(_ peripheral: CBPeripheral, didWriteValueFor descriptor: CBDescriptor, error: Error?) {
     guard let future = descriptorWriteFutures.popFirst(where: {
-      $0.deviceId == peripheral.uuid.uuidString &&
-        $0.descriptorId == descriptor.uuid.uuidStr &&
-        $0.characteristicId == descriptor.characteristic?.uuid.uuidStr &&
-        $0.serviceId == descriptor.characteristic?.service?.uuid.uuidStr
+      $0.deviceId == peripheral.uuid.uuidString && $0.isFor(descriptor)
     }) else {
       return
     }
@@ -857,9 +855,7 @@ private class BleCentralDarwin: NSObject, BleShieldNativePlatformChannel, BleShi
 
   public func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
     guard let future = characteristicNotifyFutures.popFirst(where: {
-      $0.deviceId == peripheral.uuid.uuidString &&
-        $0.characteristicId == characteristic.uuid.uuidStr &&
-        $0.serviceId == characteristic.service?.uuid.uuidStr
+      $0.deviceId == peripheral.uuid.uuidString && $0.isFor(characteristic)
     }) else {
       return
     }
@@ -875,7 +871,7 @@ private class BleCentralDarwin: NSObject, BleShieldNativePlatformChannel, BleShi
   public func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
     // Check if this is a read operation first
     let isReadOperation = characteristicReadFutures.contains { future in
-      future.deviceId == peripheral.uuid.uuidString && future.characteristicId == characteristic.uuid.uuidStr && future.serviceId == characteristic.service?.uuid.uuidStr
+      future.deviceId == peripheral.uuid.uuidString && future.isFor(characteristic)
     }
 
     // Log error appropriately based on operation type
@@ -901,7 +897,10 @@ private class BleCentralDarwin: NSObject, BleShieldNativePlatformChannel, BleShi
           deviceId: peripheral.uuid.uuidString,
           characteristicId: characteristic.uuid.uuidStr,
           value: FlutterStandardTypedData(bytes: characteristicValue),
-          timestamp: Int64(Date().timeIntervalSince1970 * 1000)
+          timestamp: Int64(Date().timeIntervalSince1970 * 1000),
+          serviceId: characteristic.service?.uuid.uuid128Str,
+          serviceInstanceId: peripheral.instanceId(of: characteristic.service),
+          characteristicInstanceId: characteristic.instanceId
         ) { _ in }
       }
     }
@@ -911,9 +910,7 @@ private class BleCentralDarwin: NSObject, BleShieldNativePlatformChannel, BleShi
     }
 
     guard let future = characteristicReadFutures.popFirst(where: {
-      $0.deviceId == peripheral.uuid.uuidString &&
-        $0.characteristicId == characteristic.uuid.uuidStr &&
-        $0.serviceId == characteristic.service?.uuid.uuidStr
+      $0.deviceId == peripheral.uuid.uuidString && $0.isFor(characteristic)
     }) else {
       return
     }

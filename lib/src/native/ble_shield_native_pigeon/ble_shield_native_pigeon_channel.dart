@@ -138,19 +138,44 @@ class BleShieldNativePigeonChannel extends BleShieldNativePlatform
     );
   }
 
+  /// Android (the attribute's instance id) and Apple (a synthetic id: the
+  /// index in the discovery) report instance ids; Windows resolves by UUID.
+  @override
+  bool get supportsAttributeInstanceIds => switch (defaultTargetPlatform) {
+        TargetPlatform.android ||
+        TargetPlatform.iOS ||
+        TargetPlatform.macOS =>
+          true,
+        _ => false,
+      };
+
   @override
   Future<void> setNotifiable(
     String deviceId,
     String service,
     String characteristic,
     BleInputProperty bleInputProperty,
+  ) =>
+      setNotifiableOf(
+        deviceId,
+        BleAttributeRef(service: service, characteristic: characteristic),
+        bleInputProperty,
+      );
+
+  @override
+  Future<void> setNotifiableOf(
+    String deviceId,
+    BleAttributeRef ref,
+    BleInputProperty bleInputProperty,
   ) {
     return _executeWithErrorHandling(
       () => _channel.setNotifiable(
         _nativeId(deviceId),
-        service,
-        characteristic,
+        ref.service,
+        ref.characteristic,
         bleInputProperty,
+        ref.serviceInstanceId,
+        ref.characteristicInstanceId,
       ),
     );
   }
@@ -161,9 +186,27 @@ class BleShieldNativePigeonChannel extends BleShieldNativePlatform
     String service,
     String characteristic, {
     Duration? timeout,
+  }) =>
+      readValueOf(
+        deviceId,
+        BleAttributeRef(service: service, characteristic: characteristic),
+        timeout: timeout,
+      );
+
+  @override
+  Future<Uint8List> readValueOf(
+    String deviceId,
+    BleAttributeRef ref, {
+    Duration? timeout,
   }) {
     return _executeWithErrorHandling(
-      () => _channel.readValue(_nativeId(deviceId), service, characteristic),
+      () => _channel.readValue(
+        _nativeId(deviceId),
+        ref.service,
+        ref.characteristic,
+        ref.serviceInstanceId,
+        ref.characteristicInstanceId,
+      ),
     );
   }
 
@@ -174,13 +217,32 @@ class BleShieldNativePigeonChannel extends BleShieldNativePlatform
     String characteristic,
     String descriptor, {
     Duration? timeout,
+  }) =>
+      readDescriptorValueOf(
+        deviceId,
+        BleAttributeRef(
+          service: service,
+          characteristic: characteristic,
+          descriptor: descriptor,
+        ),
+        timeout: timeout,
+      );
+
+  @override
+  Future<Uint8List> readDescriptorValueOf(
+    String deviceId,
+    BleAttributeRef ref, {
+    Duration? timeout,
   }) {
     return _executeWithErrorHandling(
       () => _channel.readDescriptorValue(
         _nativeId(deviceId),
-        service,
-        characteristic,
-        descriptor,
+        ref.service,
+        ref.characteristic,
+        _descriptor(ref),
+        ref.serviceInstanceId,
+        ref.characteristicInstanceId,
+        ref.descriptorInstanceId,
       ),
     );
   }
@@ -192,14 +254,30 @@ class BleShieldNativePigeonChannel extends BleShieldNativePlatform
     String characteristic,
     Uint8List value,
     BleOutputProperty bleOutputProperty,
+  ) =>
+      writeValueOf(
+        deviceId,
+        BleAttributeRef(service: service, characteristic: characteristic),
+        value,
+        bleOutputProperty,
+      );
+
+  @override
+  Future<void> writeValueOf(
+    String deviceId,
+    BleAttributeRef ref,
+    Uint8List value,
+    BleOutputProperty bleOutputProperty,
   ) {
     return _executeWithErrorHandling(
       () => _channel.writeValue(
         _nativeId(deviceId),
-        service,
-        characteristic,
+        ref.service,
+        ref.characteristic,
         value,
         bleOutputProperty,
+        ref.serviceInstanceId,
+        ref.characteristicInstanceId,
       ),
     );
   }
@@ -211,17 +289,40 @@ class BleShieldNativePigeonChannel extends BleShieldNativePlatform
     String characteristic,
     String descriptor,
     Uint8List value,
+  ) =>
+      writeDescriptorValueOf(
+        deviceId,
+        BleAttributeRef(
+          service: service,
+          characteristic: characteristic,
+          descriptor: descriptor,
+        ),
+        value,
+      );
+
+  @override
+  Future<void> writeDescriptorValueOf(
+    String deviceId,
+    BleAttributeRef ref,
+    Uint8List value,
   ) {
     return _executeWithErrorHandling(
       () => _channel.writeDescriptorValue(
         _nativeId(deviceId),
-        service,
-        characteristic,
-        descriptor,
+        ref.service,
+        ref.characteristic,
+        _descriptor(ref),
         value,
+        ref.serviceInstanceId,
+        ref.characteristicInstanceId,
+        ref.descriptorInstanceId,
       ),
     );
   }
+
+  static String _descriptor(BleAttributeRef ref) =>
+      ref.descriptor ??
+      (throw ArgumentError.value(ref, 'ref', 'names no descriptor'));
 
   @override
   Future<int> requestMtu(String deviceId, int expectedMtu) =>
@@ -340,8 +441,19 @@ class BleShieldNativePigeonChannel extends BleShieldNativePlatform
     String characteristicId,
     Uint8List value,
     int? timestamp,
+    String? serviceId,
+    int? serviceInstanceId,
+    int? characteristicInstanceId,
   ) async =>
-      updateCharacteristicValue(deviceId, characteristicId, value, timestamp);
+      updateAttributeValue(BleCharacteristicValue(
+        deviceId: deviceId,
+        characteristicId: characteristicId,
+        value: value,
+        timestamp: timestamp,
+        serviceId: serviceId,
+        serviceInstanceId: serviceInstanceId,
+        characteristicInstanceId: characteristicInstanceId,
+      ));
 
   @override
   Future<void> onPairStateChange(
@@ -381,12 +493,15 @@ extension _BleServiceExtension on BleShieldNativeService {
           uuid: characteristic.uuid,
           properties: characteristic.properties,
           descriptors: List<BleDescriptor>.from(
-            characteristic.descriptors.map((e) => BleDescriptor(e.uuid)),
+            characteristic.descriptors.map(
+              (e) => BleDescriptor(e.uuid, instanceId: e.instanceId),
+            ),
           ),
+          instanceId: characteristic.instanceId,
         ),
       );
     }
-    return BleService(uuid, bleCharacteristics);
+    return BleService(uuid, bleCharacteristics, instanceId: instanceId);
   }
 }
 

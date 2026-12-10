@@ -415,19 +415,43 @@ class BleShieldNativeWeb extends BleShieldNativePlatform {
     return services;
   }
 
+  /// Instance ids on the Web are indexes: of the service in the connection's
+  /// primary services, of the characteristic in its service, of the
+  /// descriptor in its characteristic (the order the browser lists them in).
+  /// Services and characteristics are cached per connection; descriptors are
+  /// listed again on each call, so their id assumes `getDescriptors()` keeps
+  /// its order between calls.
+  @override
+  bool get supportsAttributeInstanceIds => true;
+
   @override
   Future<void> setNotifiable(
     String deviceId,
     String service,
     String characteristic,
     BleInputProperty bleInputProperty,
+  ) =>
+      setNotifiableOf(
+        deviceId,
+        BleAttributeRef(service: service, characteristic: characteristic),
+        bleInputProperty,
+      );
+
+  @override
+  Future<void> setNotifiableOf(
+    String deviceId,
+    BleAttributeRef ref,
+    BleInputProperty bleInputProperty,
   ) async {
-    final c = await _characteristic(deviceId, service, characteristic);
+    final target = await _characteristic(deviceId, ref);
+    final c = target.characteristic;
     final key = _CharacteristicKey(
       deviceId,
-      BleUuidParser.string(service),
-      BleUuidParser.string(characteristic),
+      target.serviceIndex,
+      target.characteristicIndex,
     );
+    final serviceUuid = BleUuidParser.string(ref.service);
+    final characteristicUuid = BleUuidParser.string(ref.characteristic);
     try {
       if (bleInputProperty == BleInputProperty.disabled) {
         await c.stopNotifications();
@@ -437,12 +461,15 @@ class BleShieldNativeWeb extends BleShieldNativePlatform {
       await _notifySubs.remove(key)?.cancel();
       await c.startNotifications();
       _notifySubs[key] = c.valueChanges.listen(
-        (value) => updateCharacteristicValue(
-          deviceId,
-          characteristic,
-          value,
-          DateTime.now().millisecondsSinceEpoch,
-        ),
+        (value) => updateAttributeValue(BleCharacteristicValue(
+          deviceId: deviceId,
+          characteristicId: characteristicUuid,
+          value: value,
+          timestamp: DateTime.now().millisecondsSinceEpoch,
+          serviceId: serviceUuid,
+          serviceInstanceId: target.serviceIndex,
+          characteristicInstanceId: target.characteristicIndex,
+        )),
         onError: (Object e) =>
             UniversalLogger.logError('WebNotificationError: $e'),
       );
@@ -457,15 +484,27 @@ class BleShieldNativeWeb extends BleShieldNativePlatform {
     String service,
     String characteristic, {
     Duration? timeout,
+  }) =>
+      readValueOf(
+        deviceId,
+        BleAttributeRef(service: service, characteristic: characteristic),
+        timeout: timeout,
+      );
+
+  @override
+  Future<Uint8List> readValueOf(
+    String deviceId,
+    BleAttributeRef ref, {
+    Duration? timeout,
   }) async {
-    final c = await _characteristic(deviceId, service, characteristic);
+    final c = (await _characteristic(deviceId, ref)).characteristic;
     try {
       final read = c.readValue();
       return await (timeout == null ? read : read.timeout(timeout));
     } on TimeoutException {
       throw _WebException(
         BleShieldNativeErrorCode.operationTimeout,
-        'read of $characteristic timed out',
+        'read of ${ref.characteristic} timed out',
       );
     } catch (e) {
       throw _mapError(e, _Op.gatt);
@@ -479,8 +518,22 @@ class BleShieldNativeWeb extends BleShieldNativePlatform {
     String characteristic,
     Uint8List value,
     BleOutputProperty bleOutputProperty,
+  ) =>
+      writeValueOf(
+        deviceId,
+        BleAttributeRef(service: service, characteristic: characteristic),
+        value,
+        bleOutputProperty,
+      );
+
+  @override
+  Future<void> writeValueOf(
+    String deviceId,
+    BleAttributeRef ref,
+    Uint8List value,
+    BleOutputProperty bleOutputProperty,
   ) async {
-    final c = await _characteristic(deviceId, service, characteristic);
+    final c = (await _characteristic(deviceId, ref)).characteristic;
     final copy = Uint8List.fromList(value);
     try {
       if (bleOutputProperty == BleOutputProperty.withResponse) {
@@ -500,15 +553,31 @@ class BleShieldNativeWeb extends BleShieldNativePlatform {
     String characteristic,
     String descriptor, {
     Duration? timeout,
+  }) =>
+      readDescriptorValueOf(
+        deviceId,
+        BleAttributeRef(
+          service: service,
+          characteristic: characteristic,
+          descriptor: descriptor,
+        ),
+        timeout: timeout,
+      );
+
+  @override
+  Future<Uint8List> readDescriptorValueOf(
+    String deviceId,
+    BleAttributeRef ref, {
+    Duration? timeout,
   }) async {
-    final d = await _descriptor(deviceId, service, characteristic, descriptor);
+    final d = await _descriptor(deviceId, ref);
     try {
       final read = d.readValue();
       return await (timeout == null ? read : read.timeout(timeout));
     } on TimeoutException {
       throw _WebException(
         BleShieldNativeErrorCode.operationTimeout,
-        'read of descriptor $descriptor timed out',
+        'read of descriptor ${ref.descriptor} timed out',
       );
     } catch (e) {
       throw _mapError(e, _Op.gatt);
@@ -522,8 +591,24 @@ class BleShieldNativeWeb extends BleShieldNativePlatform {
     String characteristic,
     String descriptor,
     Uint8List value,
+  ) =>
+      writeDescriptorValueOf(
+        deviceId,
+        BleAttributeRef(
+          service: service,
+          characteristic: characteristic,
+          descriptor: descriptor,
+        ),
+        value,
+      );
+
+  @override
+  Future<void> writeDescriptorValueOf(
+    String deviceId,
+    BleAttributeRef ref,
+    Uint8List value,
   ) async {
-    final d = await _descriptor(deviceId, service, characteristic, descriptor);
+    final d = await _descriptor(deviceId, ref);
     try {
       await d.writeValue(Uint8List.fromList(value));
     } catch (e) {
@@ -547,8 +632,9 @@ class BleShieldNativeWeb extends BleShieldNativePlatform {
     try {
       final discovered = await device.getPrimaryServices();
       _assertGeneration(deviceId, generation);
-      for (final service in discovered) {
-        services.add(_Service(service, await service.getCharacteristics()));
+      for (final (index, service) in discovered.indexed) {
+        services
+            .add(_Service(service, await service.getCharacteristics(), index));
         _assertGeneration(deviceId, generation);
       }
     } catch (e) {
@@ -558,43 +644,74 @@ class BleShieldNativeWeb extends BleShieldNativePlatform {
     return services;
   }
 
-  Future<WebCharacteristic> _characteristic(
-    String deviceId,
-    String service,
-    String characteristic,
-  ) async {
-    for (final s in await _services(deviceId)) {
-      if (!BleUuidParser.compareStrings(s.service.uuid, service)) continue;
-      for (final c in s.characteristics) {
-        if (BleUuidParser.compareStrings(c.uuid, characteristic)) return c;
+  /// The characteristic [ref] names, with its indexes. An instance id picks
+  /// the attribute at that index, if its UUID matches; without one, the first
+  /// attribute with the UUID.
+  Future<_Target> _characteristic(String deviceId, BleAttributeRef ref) async {
+    final services = await _services(deviceId);
+    for (final (si, s) in _candidates(
+        services, (s) => s.service.uuid, ref.service, ref.serviceInstanceId)) {
+      for (final (ci, c) in _candidates(s.characteristics, (c) => c.uuid,
+          ref.characteristic, ref.characteristicInstanceId)) {
+        return _Target(si, ci, c);
       }
     }
     throw _WebException(
       BleShieldNativeErrorCode.characteristicNotFound,
-      'characteristic $characteristic of service $service not found',
+      'characteristic ${ref.characteristic} of service ${ref.service} not found',
     );
   }
 
   Future<WebDescriptor> _descriptor(
     String deviceId,
-    String service,
-    String characteristic,
-    String descriptor,
+    BleAttributeRef ref,
   ) async {
-    final c = await _characteristic(deviceId, service, characteristic);
+    final descriptor = ref.descriptor;
+    if (descriptor == null) {
+      throw _WebException(
+        BleShieldNativeErrorCode.characteristicNotFound,
+        'no descriptor named for characteristic ${ref.characteristic}',
+      );
+    }
+    final c = (await _characteristic(deviceId, ref)).characteristic;
     final List<WebDescriptor> descriptors;
     try {
       descriptors = await c.getDescriptors();
     } catch (e) {
       throw _mapError(e, _Op.gatt);
     }
-    for (final d in descriptors) {
-      if (BleUuidParser.compareStrings(d.uuid, descriptor)) return d;
+    for (final (_, d) in _candidates(
+        descriptors, (d) => d.uuid, descriptor, ref.descriptorInstanceId)) {
+      return d;
     }
     throw _WebException(
       BleShieldNativeErrorCode.characteristicNotFound,
-      'descriptor $descriptor of characteristic $characteristic not found',
+      'descriptor $descriptor of characteristic ${ref.characteristic} not found',
     );
+  }
+
+  /// The elements of [items] that [uuid] and [instanceId] may name, with their
+  /// index: the one at [instanceId] if its UUID matches, else every element
+  /// with the UUID, in order.
+  static Iterable<(int, T)> _candidates<T>(
+    List<T> items,
+    String Function(T) uuidOf,
+    String uuid,
+    int? instanceId,
+  ) sync* {
+    if (instanceId != null) {
+      if (instanceId >= 0 &&
+          instanceId < items.length &&
+          BleUuidParser.compareStrings(uuidOf(items[instanceId]), uuid)) {
+        yield (instanceId, items[instanceId]);
+      }
+      return;
+    }
+    for (var i = 0; i < items.length; i++) {
+      if (BleUuidParser.compareStrings(uuidOf(items[i]), uuid)) {
+        yield (i, items[i]);
+      }
+    }
   }
 
   // --------------------------------------------------------- unsupported
@@ -681,12 +798,24 @@ class _WebException extends BleShieldNativeException {
       : super(code: code, message: message);
 }
 
+/// A resolved characteristic and its indexes (its instance ids).
+class _Target {
+  const _Target(
+      this.serviceIndex, this.characteristicIndex, this.characteristic);
+
+  final int serviceIndex;
+  final int characteristicIndex;
+  final WebCharacteristic characteristic;
+}
+
+/// A characteristic of a connection, by its indexes, so two characteristics
+/// that share a UUID keep separate notification subscriptions.
 class _CharacteristicKey {
   const _CharacteristicKey(this.deviceId, this.service, this.characteristic);
 
   final String deviceId;
-  final String service;
-  final String characteristic;
+  final int service;
+  final int characteristic;
 
   @override
   bool operator ==(Object other) =>
@@ -700,20 +829,24 @@ class _CharacteristicKey {
 }
 
 class _Service {
-  _Service(this.service, this.characteristics);
+  _Service(this.service, this.characteristics, this.instanceId);
 
   final WebService service;
   final List<WebCharacteristic> characteristics;
 
+  /// The index among the connection's primary services.
+  final int instanceId;
+
   Future<BleService> toBleService(String deviceId, bool withDescriptors) async {
     final characteristics = <BleCharacteristic>[];
-    for (final c in this.characteristics) {
+    for (final (index, c) in this.characteristics.indexed) {
       var descriptors = <BleDescriptor>[];
       if (withDescriptors) {
         try {
-          descriptors = (await c.getDescriptors())
-              .map((d) => BleDescriptor(d.uuid))
-              .toList();
+          descriptors = [
+            for (final (i, d) in (await c.getDescriptors()).indexed)
+              BleDescriptor(d.uuid, instanceId: i),
+          ];
         } catch (_) {
           // A characteristic without readable descriptors keeps none.
         }
@@ -735,8 +868,9 @@ class _Service {
             CharacteristicProperty.authenticatedSignedWrites,
         ],
         descriptors: descriptors,
+        instanceId: index,
       ));
     }
-    return BleService(service.uuid, characteristics);
+    return BleService(service.uuid, characteristics, instanceId: instanceId);
   }
 }

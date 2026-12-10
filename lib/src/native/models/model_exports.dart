@@ -10,3 +10,4 @@ export 'package:ble_shield/src/native/models/ble_capabilities.dart';
 export 'package:ble_shield/src/native/models/ble_connection_parameters_change.dart';
 export 'package:ble_shield/src/native/models/ble_connection_change.dart';
 export 'package:ble_shield/src/native/models/ble_characteristic_value.dart';
+export 'package:ble_shield/src/native/models/ble_attribute_ref.dart';

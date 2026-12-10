@@ -5,6 +5,7 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.le.ScanCallback.SCAN_FAILED_ALREADY_STARTED
@@ -171,12 +172,59 @@ fun <T> SparseArray<T>.toList(): List<Pair<Int, T>> {
     }
 }
 
+/// The characteristic [characteristic] of the service [service]. The instance
+/// ids (`getInstanceId()` of the service and of the characteristic, as the
+/// discovery reported them) pick one among attributes that share a UUID; a
+/// `null` id takes the first match, as `getService`/`getCharacteristic` do.
 fun BluetoothGatt.getCharacteristic(
     service: String,
     characteristic: String,
+    serviceInstanceId: Long? = null,
+    characteristicInstanceId: Long? = null,
 ): BluetoothGattCharacteristic? {
-    return getService(UUID.fromString(service))?.getCharacteristic(UUID.fromString(characteristic))
+    val serviceUuid = UUID.fromString(service)
+    val characteristicUuid = UUID.fromString(characteristic)
+    if (serviceInstanceId == null && characteristicInstanceId == null) {
+        return getService(serviceUuid)?.getCharacteristic(characteristicUuid)
+    }
+    for (candidate in services) {
+        if (candidate.uuid != serviceUuid) continue
+        if (serviceInstanceId != null && candidate.instanceId.toLong() != serviceInstanceId) continue
+        val match = candidate.characteristics.firstOrNull {
+            it.uuid == characteristicUuid &&
+                (characteristicInstanceId == null || it.instanceId.toLong() == characteristicInstanceId)
+        }
+        if (match != null) return match
+    }
+    return null
 }
+
+/// The descriptor [descriptor] of this characteristic. [descriptorInstanceId]
+/// is its index in [BluetoothGattCharacteristic.getDescriptors] (the
+/// descriptor's own instance id is not public); `null` takes the first match.
+fun BluetoothGattCharacteristic.getDescriptor(
+    descriptor: String,
+    descriptorInstanceId: Long?,
+): BluetoothGattDescriptor? {
+    val uuid = UUID.fromString(descriptor)
+    if (descriptorInstanceId == null) return getDescriptor(uuid)
+    return descriptors.getOrNull(descriptorInstanceId.toInt())?.takeIf { it.uuid == uuid }
+}
+
+/// The instance id the discovery reports for this descriptor: its index in
+/// the characteristic's descriptors, or `null` when it is not there.
+val BluetoothGattDescriptor.instanceIndex: Int?
+    get() = characteristic?.descriptors?.indexOfFirst { it === this }?.takeIf { it >= 0 }
+
+/// Whether a pending operation registered for these instance ids belongs to
+/// [characteristic]. A `null` id matches any instance.
+internal fun matchesInstance(
+    characteristic: BluetoothGattCharacteristic?,
+    serviceInstanceId: Int?,
+    characteristicInstanceId: Int?,
+): Boolean =
+    (characteristicInstanceId == null || characteristicInstanceId == characteristic?.instanceId) &&
+        (serviceInstanceId == null || serviceInstanceId == characteristic?.service?.instanceId)
 
 fun BluetoothDevice.removeBond() {
     try {
@@ -485,6 +533,10 @@ class ReadResultFuture(
     val deviceId: String,
     val characteristicId: String,
     val serviceId: String,
+    // Instance ids of the attribute (null = any), so a reply for another
+    // attribute with the same UUIDs is not taken for this one.
+    val serviceInstanceId: Int? = null,
+    val characteristicInstanceId: Int? = null,
     val result: (Result<ByteArray>) -> Unit,
 )
 
@@ -492,6 +544,10 @@ class WriteResultFuture(
     val deviceId: String,
     val characteristicId: String,
     val serviceId: String,
+    // Instance ids of the attribute (null = any), so a reply for another
+    // attribute with the same UUIDs is not taken for this one.
+    val serviceInstanceId: Int? = null,
+    val characteristicInstanceId: Int? = null,
     val result: (Result<Unit>) -> Unit,
 )
 
@@ -499,6 +555,10 @@ class SubscriptionResultFuture(
     val deviceId: String,
     val characteristicId: String,
     val serviceId: String,
+    // Instance ids of the attribute (null = any), so a reply for another
+    // attribute with the same UUIDs is not taken for this one.
+    val serviceInstanceId: Int? = null,
+    val characteristicInstanceId: Int? = null,
     val result: (Result<Unit>) -> Unit,
 )
 
@@ -512,6 +572,9 @@ class ReadDescriptorResultFuture(
     val descriptorId: String,
     val characteristicId: String,
     val serviceId: String,
+    val serviceInstanceId: Int? = null,
+    val characteristicInstanceId: Int? = null,
+    val descriptorIndex: Int? = null,
     val result: (Result<ByteArray>) -> Unit,
 )
 
@@ -520,6 +583,9 @@ class WriteDescriptorResultFuture(
     val descriptorId: String,
     val characteristicId: String,
     val serviceId: String,
+    val serviceInstanceId: Int? = null,
+    val characteristicInstanceId: Int? = null,
+    val descriptorIndex: Int? = null,
     val result: (Result<Unit>) -> Unit,
 )
 

@@ -1,3 +1,56 @@
+## 0.9.0
+
+- Writing more than 512 bytes to a characteristic or descriptor now throws
+  `invalidArgument` before it reaches the device, on every platform. On
+  Android 13 and later such a write used to fail and leave the next write on
+  the same characteristic waiting until `operationTimeout`, although the
+  device received it.
+- Fixed (Android): a GATT call that throws no longer leaves its pending
+  operation behind; a descriptor read or an RSSI read answered before the call
+  returned no longer waits for its timeout.
+- A characteristic or descriptor handle from an earlier connection now runs
+  the discovery the new connection needs, also when its UUIDs are unique;
+  before, it failed with `characteristicNotFound` until the app called
+  `discoverServices`.
+- README reorganized for pub.dev readers; no API change.
+- Added support for devices that repeat a UUID (two services, two
+  characteristics of a service, or two descriptors of a characteristic) on
+  Android, iOS, macOS and the web: each handle reads, writes, subscribes to and
+  receives only its own attribute. New `ShieldService.instanceId`,
+  `ShieldCharacteristic.instanceId` and `serviceInstanceId`, and
+  `ShieldDescriptor.instanceId` (informational, `null` where the platform gives
+  none). A handle from an earlier connection is resolved again by its
+  position.
+- Behaviour change for such devices: `onValueReceived` of a characteristic no
+  longer receives the values of another characteristic with the same UUID, and
+  an operation no longer lands on the first attribute with the UUID. On Windows
+  and Linux, an operation on an attribute whose path repeats a UUID (its
+  service, its characteristic within the service, or its descriptor within the
+  characteristic) now throws `unsupported` instead; a unique path works as
+  before. Windows discovery keeps one service and characteristic per UUID, so
+  there only a repeated descriptor is refused.
+- Platform interface (additive): `supportsAttributeInstanceIds`, the
+  `readValueOf`, `writeValueOf`, `setNotifiableOf`, `readDescriptorValueOf` and
+  `writeDescriptorValueOf` operations taking a `BleAttributeRef`,
+  `characteristicValues` and `updateAttributeValue`, all with a default that
+  keeps an existing platform working; optional `instanceId` on `BleService`,
+  `BleCharacteristic` and `BleDescriptor`.
+- Fixed: the native "connected" event that follows `connect()` no longer
+  counts as a new connection, which could throw away a discovery running
+  across it.
+- Added descriptors: `ShieldDevice.discoverServices(withDescriptors: true)`
+  fills `ShieldCharacteristic.descriptors` with `ShieldDescriptor`s, which
+  `read` and `write` under the global GATT lock. Writing the CCCD (0x2902)
+  throws `invalidArgument`: use `setNotify`.
+- Added `ShieldDevice.requestMtu`, which returns the MTU in use and publishes
+  it on `mtu` (on iOS and macOS `mtu` now gets a value after it), and
+  `ShieldDevice.readRssi` for a connected device (`unsupported` on Windows,
+  the web and Linux).
+- Fixed: when a client scanning without a filter stops and every remaining
+  client has one, the native scan now restarts with their filters. Before,
+  it stayed unfiltered, and Android delivers nothing unfiltered with the
+  screen off.
+
 ## 0.8.0
 
 - Added pairing: `ShieldDevice.pair`, `unpair`, `isPaired` and `pairingState`,

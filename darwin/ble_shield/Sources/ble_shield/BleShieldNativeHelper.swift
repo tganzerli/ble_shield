@@ -289,30 +289,77 @@ public extension CBPeripheral {
         identifier
     }
 
-    func getCharacteristic(_ characteristic: String, of service: String) -> CBCharacteristic? {
-        let GSS_SUFFIX = "0000-1000-8000-00805f9b34fb"
-        let s = safeServices.attributes?.first {
-            $0.uuid.uuidStr.lowercased() == service.lowercased() || service.lowercased() == "0000\($0.uuid.uuidStr)-\(GSS_SUFFIX)".lowercased()
-        }
-        let c = s?.safeCharacteristics.attributes?.first {
-            $0.uuid.uuidStr.lowercased() == characteristic.lowercased() || characteristic.lowercased() == "0000\($0.uuid.uuidStr)-\(GSS_SUFFIX)".lowercased()
-        }
-        return c
+    /// The characteristic of this service and characteristic UUID. With an
+    /// instance id (the index `BleShieldNativeAsyncServiceDiscovery` reported),
+    /// the attribute at that index, if its UUID still matches; without one, the
+    /// first attribute with the UUID.
+    func getCharacteristic(_ characteristic: String, of service: String, serviceInstanceId: Int64? = nil, characteristicInstanceId: Int64? = nil) -> CBCharacteristic? {
+        guard let s = safeServices.attributes?.attribute(service, instanceId: serviceInstanceId) else { return nil }
+        return s.safeCharacteristics.attributes?.attribute(characteristic, instanceId: characteristicInstanceId)
     }
 
-    func getDescriptor(_ descriptor: String, for characteristic: String, of service: String) -> CBDescriptor? {
-        let GSS_SUFFIX = "0000-1000-8000-00805f9b34fb"
-        guard let c = getCharacteristic(characteristic, of: service) else { return nil }
-        return c.safeDescriptors.attributes?.first {
-            $0.uuid.uuidStr.lowercased() == descriptor.lowercased() || descriptor.lowercased() == "0000\($0.uuid.uuidStr)-\(GSS_SUFFIX)".lowercased()
-        }
+    func getDescriptor(_ descriptor: String, for characteristic: String, of service: String, serviceInstanceId: Int64? = nil, characteristicInstanceId: Int64? = nil, descriptorInstanceId: Int64? = nil) -> CBDescriptor? {
+        guard let c = getCharacteristic(characteristic, of: service, serviceInstanceId: serviceInstanceId, characteristicInstanceId: characteristicInstanceId) else { return nil }
+        return c.safeDescriptors.attributes?.attribute(descriptor, instanceId: descriptorInstanceId)
     }
 
-    func setNotifiable(_ bleInputProperty: String, for characteristic: String, of service: String) {
-        guard let characteristic = getCharacteristic(characteristic, of: service) else {
-            return
-        }
-        setNotifyValue(bleInputProperty != "disabled", for: characteristic)
+    /// The synthetic instance id of [service]: its index among the services.
+    func instanceId(of service: CBService?) -> Int64? {
+        guard let service else { return nil }
+        return safeServices.attributes?.instanceId(of: service)
+    }
+
+}
+
+extension CBUUID {
+    /// Whether this is [uuid], in any of the widths Dart and CoreBluetooth use.
+    func matches(_ uuid: String) -> Bool {
+        let other = uuid.lowercased()
+        return uuidStr == other || uuid128Str == other
+    }
+}
+
+/// Instance ids on Apple are synthetic: CoreBluetooth gives an attribute no
+/// public id, so the id is its index in the array of its parent (the
+/// peripheral's services, a service's characteristics, a characteristic's
+/// descriptors), stable for the life of the discovered attribute table.
+extension Array where Element: CBAttribute {
+    func attribute(_ uuid: String, instanceId: Int64?) -> Element? {
+        guard let instanceId else { return first { $0.uuid.matches(uuid) } }
+        guard instanceId >= 0, instanceId < Int64(count) else { return nil }
+        let candidate = self[Int(instanceId)]
+        return candidate.uuid.matches(uuid) ? candidate : nil
+    }
+
+    func instanceId(of attribute: Element) -> Int64? {
+        firstIndex { $0 === attribute }.map(Int64.init)
+    }
+}
+
+extension CBCharacteristic {
+    /// The synthetic instance id: the index among the characteristics of its service.
+    var instanceId: Int64? {
+        service?.safeCharacteristics.attributes?.instanceId(of: self)
+    }
+}
+
+extension CBDescriptor {
+    /// The synthetic instance id: the index among the descriptors of its characteristic.
+    var instanceId: Int64? {
+        characteristic?.safeDescriptors.attributes?.instanceId(of: self)
+    }
+}
+
+/// A pending operation on one attribute. `target` is the CoreBluetooth object
+/// the operation was issued on: CoreBluetooth calls back with that same object,
+/// so attributes that share a UUID never take each other's reply.
+protocol AttributeFuture {
+    var target: AnyObject { get }
+}
+
+extension AttributeFuture {
+    func isFor(_ attribute: AnyObject) -> Bool {
+        target === attribute
     }
 }
 
@@ -347,13 +394,15 @@ extension Array where Element: DeviceFuture {
     }
 }
 
-class CharacteristicReadFuture: DeviceFuture {
+class CharacteristicReadFuture: DeviceFuture, AttributeFuture {
     let deviceId: String
+    let target: AnyObject
     let characteristicId: String
     let serviceId: String?
     let result: (Result<FlutterStandardTypedData, Error>) -> Void
 
-    init(deviceId: String, characteristicId: String, serviceId: String?, result: @escaping (Result<FlutterStandardTypedData, Error>) -> Void) {
+    init(deviceId: String, target: AnyObject, characteristicId: String, serviceId: String?, result: @escaping (Result<FlutterStandardTypedData, Error>) -> Void) {
+        self.target = target
         self.deviceId = deviceId
         self.characteristicId = characteristicId
         self.serviceId = serviceId
@@ -365,13 +414,15 @@ class CharacteristicReadFuture: DeviceFuture {
     }
 }
 
-class CharacteristicWriteFuture: DeviceFuture {
+class CharacteristicWriteFuture: DeviceFuture, AttributeFuture {
     let deviceId: String
+    let target: AnyObject
     let characteristicId: String
     let serviceId: String?
     let result: (Result<Void, Error>) -> Void
 
-    init(deviceId: String, characteristicId: String, serviceId: String?, result: @escaping (Result<Void, Error>) -> Void) {
+    init(deviceId: String, target: AnyObject, characteristicId: String, serviceId: String?, result: @escaping (Result<Void, Error>) -> Void) {
+        self.target = target
         self.deviceId = deviceId
         self.characteristicId = characteristicId
         self.serviceId = serviceId
@@ -401,13 +452,15 @@ class PendingWriteWithoutResponse: DeviceFuture {
     }
 }
 
-class CharacteristicNotifyFuture: DeviceFuture {
+class CharacteristicNotifyFuture: DeviceFuture, AttributeFuture {
     let deviceId: String
+    let target: AnyObject
     let characteristicId: String
     let serviceId: String?
     let result: (Result<Void, Error>) -> Void
 
-    init(deviceId: String, characteristicId: String, serviceId: String?, result: @escaping (Result<Void, Error>) -> Void) {
+    init(deviceId: String, target: AnyObject, characteristicId: String, serviceId: String?, result: @escaping (Result<Void, Error>) -> Void) {
+        self.target = target
         self.deviceId = deviceId
         self.characteristicId = characteristicId
         self.serviceId = serviceId
@@ -447,14 +500,16 @@ class RssiReadFuture: DeviceFuture {
     }
 }
 
-class DescriptorReadFuture: DeviceFuture {
+class DescriptorReadFuture: DeviceFuture, AttributeFuture {
     let deviceId: String
+    let target: AnyObject
     let descriptorId: String
     let characteristicId: String
     let serviceId: String?
     let result: (Result<FlutterStandardTypedData, Error>) -> Void
 
-    init(deviceId: String, descriptorId: String, characteristicId: String, serviceId: String?, result: @escaping (Result<FlutterStandardTypedData, Error>) -> Void) {
+    init(deviceId: String, target: AnyObject, descriptorId: String, characteristicId: String, serviceId: String?, result: @escaping (Result<FlutterStandardTypedData, Error>) -> Void) {
+        self.target = target
         self.deviceId = deviceId
         self.descriptorId = descriptorId
         self.characteristicId = characteristicId
@@ -467,14 +522,16 @@ class DescriptorReadFuture: DeviceFuture {
     }
 }
 
-class DescriptorWriteFuture: DeviceFuture {
+class DescriptorWriteFuture: DeviceFuture, AttributeFuture {
     let deviceId: String
+    let target: AnyObject
     let descriptorId: String
     let characteristicId: String
     let serviceId: String?
     let result: (Result<Void, Error>) -> Void
 
-    init(deviceId: String, descriptorId: String, characteristicId: String, serviceId: String?, result: @escaping (Result<Void, Error>) -> Void) {
+    init(deviceId: String, target: AnyObject, descriptorId: String, characteristicId: String, serviceId: String?, result: @escaping (Result<Void, Error>) -> Void) {
+        self.target = target
         self.deviceId = deviceId
         self.descriptorId = descriptorId
         self.characteristicId = characteristicId

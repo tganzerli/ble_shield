@@ -352,6 +352,13 @@ class UniversalDevicePickerResult {
 
 // Central/GATT models
 //
+// [instanceId] (here and on the characteristic and descriptor) tells apart
+// attributes that share a UUID, within the connection whose discovery
+// reported it. `null` where the platform has none (Windows). Android: the
+// service and characteristic `getInstanceId()`, the descriptor index. Apple:
+// the discovery order. Pass it back in the GATT calls below; `null` there
+// resolves by UUID.
+//
 // Generated class from Pigeon that represents data sent in messages.
 class BleShieldNativeService {
  public:
@@ -361,7 +368,8 @@ class BleShieldNativeService {
   // Constructs an object setting all fields.
   explicit BleShieldNativeService(
     const std::string& uuid,
-    const ::flutter::EncodableList* characteristics);
+    const ::flutter::EncodableList* characteristics,
+    const int64_t* instance_id);
 
   const std::string& uuid() const;
   void set_uuid(std::string_view value_arg);
@@ -369,6 +377,10 @@ class BleShieldNativeService {
   const ::flutter::EncodableList* characteristics() const;
   void set_characteristics(const ::flutter::EncodableList* value_arg);
   void set_characteristics(const ::flutter::EncodableList& value_arg);
+
+  const int64_t* instance_id() const;
+  void set_instance_id(const int64_t* value_arg);
+  void set_instance_id(int64_t value_arg);
 
   bool operator==(const BleShieldNativeService& other) const;
   bool operator!=(const BleShieldNativeService& other) const;
@@ -385,17 +397,25 @@ class BleShieldNativeService {
   friend class PigeonInternalCodecSerializer;
   std::string uuid_;
   std::optional<::flutter::EncodableList> characteristics_;
+  std::optional<int64_t> instance_id_;
 };
 
 
 // Generated class from Pigeon that represents data sent in messages.
 class BleShieldNativeCharacteristic {
  public:
-  // Constructs an object setting all fields.
+  // Constructs an object setting all non-nullable fields.
   explicit BleShieldNativeCharacteristic(
     const std::string& uuid,
     const ::flutter::EncodableList& properties,
     const ::flutter::EncodableList& descriptors);
+
+  // Constructs an object setting all fields.
+  explicit BleShieldNativeCharacteristic(
+    const std::string& uuid,
+    const ::flutter::EncodableList& properties,
+    const ::flutter::EncodableList& descriptors,
+    const int64_t* instance_id);
 
   const std::string& uuid() const;
   void set_uuid(std::string_view value_arg);
@@ -405,6 +425,10 @@ class BleShieldNativeCharacteristic {
 
   const ::flutter::EncodableList& descriptors() const;
   void set_descriptors(const ::flutter::EncodableList& value_arg);
+
+  const int64_t* instance_id() const;
+  void set_instance_id(const int64_t* value_arg);
+  void set_instance_id(int64_t value_arg);
 
   bool operator==(const BleShieldNativeCharacteristic& other) const;
   bool operator!=(const BleShieldNativeCharacteristic& other) const;
@@ -422,17 +446,27 @@ class BleShieldNativeCharacteristic {
   std::string uuid_;
   ::flutter::EncodableList properties_;
   ::flutter::EncodableList descriptors_;
+  std::optional<int64_t> instance_id_;
 };
 
 
 // Generated class from Pigeon that represents data sent in messages.
 class BleShieldNativeDescriptor {
  public:
-  // Constructs an object setting all fields.
+  // Constructs an object setting all non-nullable fields.
   explicit BleShieldNativeDescriptor(const std::string& uuid);
+
+  // Constructs an object setting all fields.
+  explicit BleShieldNativeDescriptor(
+    const std::string& uuid,
+    const int64_t* instance_id);
 
   const std::string& uuid() const;
   void set_uuid(std::string_view value_arg);
+
+  const int64_t* instance_id() const;
+  void set_instance_id(const int64_t* value_arg);
+  void set_instance_id(int64_t value_arg);
 
   bool operator==(const BleShieldNativeDescriptor& other) const;
   bool operator!=(const BleShieldNativeDescriptor& other) const;
@@ -448,6 +482,7 @@ class BleShieldNativeDescriptor {
   friend class BleShieldNativeDarwinCentralChannel;
   friend class PigeonInternalCodecSerializer;
   std::string uuid_;
+  std::optional<int64_t> instance_id_;
 };
 
 
@@ -1188,11 +1223,16 @@ class BleShieldNativePlatformChannel {
     const bool* auto_connect,
     const ConnectionPlatformConfig* platform_config) = 0;
   virtual std::optional<FlutterError> Disconnect(const std::string& device_id) = 0;
+  // The trailing instance ids of the GATT calls pick one attribute among
+  // those sharing a UUID (see [BleShieldNativeService]); `null` resolves by
+  // UUID. An id the device does not have fails with `characteristicNotFound`.
   virtual void SetNotifiable(
     const std::string& device_id,
     const std::string& service,
     const std::string& characteristic,
     const BleInputProperty& ble_input_property,
+    const int64_t* service_instance_id,
+    const int64_t* characteristic_instance_id,
     std::function<void(std::optional<FlutterError> reply)> result) = 0;
   virtual void DiscoverServices(
     const std::string& device_id,
@@ -1203,12 +1243,17 @@ class BleShieldNativePlatformChannel {
     const std::string& device_id,
     const std::string& service,
     const std::string& characteristic,
+    const int64_t* service_instance_id,
+    const int64_t* characteristic_instance_id,
     std::function<void(ErrorOr<std::vector<uint8_t>> reply)> result) = 0;
   virtual void ReadDescriptorValue(
     const std::string& device_id,
     const std::string& service,
     const std::string& characteristic,
     const std::string& descriptor,
+    const int64_t* service_instance_id,
+    const int64_t* characteristic_instance_id,
+    const int64_t* descriptor_instance_id,
     std::function<void(ErrorOr<std::vector<uint8_t>> reply)> result) = 0;
   virtual void RequestMtu(
     const std::string& device_id,
@@ -1220,6 +1265,8 @@ class BleShieldNativePlatformChannel {
     const std::string& characteristic,
     const std::vector<uint8_t>& value,
     const BleOutputProperty& ble_output_property,
+    const int64_t* service_instance_id,
+    const int64_t* characteristic_instance_id,
     std::function<void(std::optional<FlutterError> reply)> result) = 0;
   virtual void WriteDescriptorValue(
     const std::string& device_id,
@@ -1227,6 +1274,9 @@ class BleShieldNativePlatformChannel {
     const std::string& characteristic,
     const std::string& descriptor,
     const std::vector<uint8_t>& value,
+    const int64_t* service_instance_id,
+    const int64_t* characteristic_instance_id,
+    const int64_t* descriptor_instance_id,
     std::function<void(std::optional<FlutterError> reply)> result) = 0;
   virtual void IsPaired(
     const std::string& device_id,
@@ -1303,11 +1353,17 @@ class BleShieldNativeCallbackChannel {
     int64_t error_code,
     std::function<void(void)>&& on_success,
     std::function<void(const FlutterError&)>&& on_error);
+  // [serviceId], [serviceInstanceId] and [characteristicInstanceId] say
+  // which attribute sent the value when several share [characteristicId];
+  // `null` where the platform has no instance ids (Windows).
   void OnValueChanged(
     const std::string& device_id,
     const std::string& characteristic_id,
     const std::vector<uint8_t>& value,
     const int64_t* timestamp,
+    const std::string* service_id,
+    const int64_t* service_instance_id,
+    const int64_t* characteristic_instance_id,
     std::function<void(void)>&& on_success,
     std::function<void(const FlutterError&)>&& on_error);
   // [errorCode] classifies a failed connection or an unexpected disconnect

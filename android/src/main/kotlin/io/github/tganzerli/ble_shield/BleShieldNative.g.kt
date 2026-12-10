@@ -562,24 +562,34 @@ data class UniversalDevicePickerResult (
 /**
  * Central/GATT models
  *
+ * [instanceId] (here and on the characteristic and descriptor) tells apart
+ * attributes that share a UUID, within the connection whose discovery
+ * reported it. `null` where the platform has none (Windows). Android: the
+ * service and characteristic `getInstanceId()`, the descriptor index. Apple:
+ * the discovery order. Pass it back in the GATT calls below; `null` there
+ * resolves by UUID.
+ *
  * Generated class from Pigeon that represents data sent in messages.
  */
 data class BleShieldNativeService (
   val uuid: String,
-  val characteristics: List<BleShieldNativeCharacteristic>? = null
+  val characteristics: List<BleShieldNativeCharacteristic>? = null,
+  val instanceId: Long? = null
 )
  {
   companion object {
     fun fromList(pigeonVar_list: List<Any?>): BleShieldNativeService {
       val uuid = pigeonVar_list[0] as String
       val characteristics = pigeonVar_list[1] as List<BleShieldNativeCharacteristic>?
-      return BleShieldNativeService(uuid, characteristics)
+      val instanceId = pigeonVar_list[2] as Long?
+      return BleShieldNativeService(uuid, characteristics, instanceId)
     }
   }
   fun toList(): List<Any?> {
     return listOf(
       uuid,
       characteristics,
+      instanceId,
     )
   }
   override fun equals(other: Any?): Boolean {
@@ -590,17 +600,18 @@ data class BleShieldNativeService (
       return true
     }
     val other = other as BleShieldNativeService
-    return BleShieldNativePigeonUtils.deepEquals(this.uuid, other.uuid) && BleShieldNativePigeonUtils.deepEquals(this.characteristics, other.characteristics)
+    return BleShieldNativePigeonUtils.deepEquals(this.uuid, other.uuid) && BleShieldNativePigeonUtils.deepEquals(this.characteristics, other.characteristics) && BleShieldNativePigeonUtils.deepEquals(this.instanceId, other.instanceId)
   }
 
   override fun hashCode(): Int {
     var result = javaClass.hashCode()
     result = 31 * result + BleShieldNativePigeonUtils.deepHash(this.uuid)
     result = 31 * result + BleShieldNativePigeonUtils.deepHash(this.characteristics)
+    result = 31 * result + BleShieldNativePigeonUtils.deepHash(this.instanceId)
     return result
   }
   override fun toString(): String {
-    return "BleShieldNativeService(uuid=$uuid, characteristics=$characteristics)"
+    return "BleShieldNativeService(uuid=$uuid, characteristics=$characteristics, instanceId=$instanceId)"
   }
 }
 
@@ -608,7 +619,8 @@ data class BleShieldNativeService (
 data class BleShieldNativeCharacteristic (
   val uuid: String,
   val properties: List<CharacteristicProperty>,
-  val descriptors: List<BleShieldNativeDescriptor>
+  val descriptors: List<BleShieldNativeDescriptor>,
+  val instanceId: Long? = null
 )
  {
   companion object {
@@ -616,7 +628,8 @@ data class BleShieldNativeCharacteristic (
       val uuid = pigeonVar_list[0] as String
       val properties = pigeonVar_list[1] as List<CharacteristicProperty>
       val descriptors = pigeonVar_list[2] as List<BleShieldNativeDescriptor>
-      return BleShieldNativeCharacteristic(uuid, properties, descriptors)
+      val instanceId = pigeonVar_list[3] as Long?
+      return BleShieldNativeCharacteristic(uuid, properties, descriptors, instanceId)
     }
   }
   fun toList(): List<Any?> {
@@ -624,6 +637,7 @@ data class BleShieldNativeCharacteristic (
       uuid,
       properties,
       descriptors,
+      instanceId,
     )
   }
   override fun equals(other: Any?): Boolean {
@@ -634,7 +648,7 @@ data class BleShieldNativeCharacteristic (
       return true
     }
     val other = other as BleShieldNativeCharacteristic
-    return BleShieldNativePigeonUtils.deepEquals(this.uuid, other.uuid) && BleShieldNativePigeonUtils.deepEquals(this.properties, other.properties) && BleShieldNativePigeonUtils.deepEquals(this.descriptors, other.descriptors)
+    return BleShieldNativePigeonUtils.deepEquals(this.uuid, other.uuid) && BleShieldNativePigeonUtils.deepEquals(this.properties, other.properties) && BleShieldNativePigeonUtils.deepEquals(this.descriptors, other.descriptors) && BleShieldNativePigeonUtils.deepEquals(this.instanceId, other.instanceId)
   }
 
   override fun hashCode(): Int {
@@ -642,27 +656,31 @@ data class BleShieldNativeCharacteristic (
     result = 31 * result + BleShieldNativePigeonUtils.deepHash(this.uuid)
     result = 31 * result + BleShieldNativePigeonUtils.deepHash(this.properties)
     result = 31 * result + BleShieldNativePigeonUtils.deepHash(this.descriptors)
+    result = 31 * result + BleShieldNativePigeonUtils.deepHash(this.instanceId)
     return result
   }
   override fun toString(): String {
-    return "BleShieldNativeCharacteristic(uuid=$uuid, properties=$properties, descriptors=$descriptors)"
+    return "BleShieldNativeCharacteristic(uuid=$uuid, properties=$properties, descriptors=$descriptors, instanceId=$instanceId)"
   }
 }
 
 /** Generated class from Pigeon that represents data sent in messages. */
 data class BleShieldNativeDescriptor (
-  val uuid: String
+  val uuid: String,
+  val instanceId: Long? = null
 )
  {
   companion object {
     fun fromList(pigeonVar_list: List<Any?>): BleShieldNativeDescriptor {
       val uuid = pigeonVar_list[0] as String
-      return BleShieldNativeDescriptor(uuid)
+      val instanceId = pigeonVar_list[1] as Long?
+      return BleShieldNativeDescriptor(uuid, instanceId)
     }
   }
   fun toList(): List<Any?> {
     return listOf(
       uuid,
+      instanceId,
     )
   }
   override fun equals(other: Any?): Boolean {
@@ -673,16 +691,17 @@ data class BleShieldNativeDescriptor (
       return true
     }
     val other = other as BleShieldNativeDescriptor
-    return BleShieldNativePigeonUtils.deepEquals(this.uuid, other.uuid)
+    return BleShieldNativePigeonUtils.deepEquals(this.uuid, other.uuid) && BleShieldNativePigeonUtils.deepEquals(this.instanceId, other.instanceId)
   }
 
   override fun hashCode(): Int {
     var result = javaClass.hashCode()
     result = 31 * result + BleShieldNativePigeonUtils.deepHash(this.uuid)
+    result = 31 * result + BleShieldNativePigeonUtils.deepHash(this.instanceId)
     return result
   }
   override fun toString(): String {
-    return "BleShieldNativeDescriptor(uuid=$uuid)"
+    return "BleShieldNativeDescriptor(uuid=$uuid, instanceId=$instanceId)"
   }
 }
 
@@ -1760,13 +1779,18 @@ interface BleShieldNativePlatformChannel {
   fun requestDevice(options: AppleAccessorySetupOptions, callback: (Result<UniversalDevicePickerResult>) -> Unit)
   fun connect(deviceId: String, autoConnect: Boolean?, platformConfig: ConnectionPlatformConfig?)
   fun disconnect(deviceId: String)
-  fun setNotifiable(deviceId: String, service: String, characteristic: String, bleInputProperty: BleInputProperty, callback: (Result<Unit>) -> Unit)
+  /**
+   * The trailing instance ids of the GATT calls pick one attribute among
+   * those sharing a UUID (see [BleShieldNativeService]); `null` resolves by
+   * UUID. An id the device does not have fails with `characteristicNotFound`.
+   */
+  fun setNotifiable(deviceId: String, service: String, characteristic: String, bleInputProperty: BleInputProperty, serviceInstanceId: Long?, characteristicInstanceId: Long?, callback: (Result<Unit>) -> Unit)
   fun discoverServices(deviceId: String, withDescriptors: Boolean, platformConfig: DiscoverServicesPlatformConfig?, callback: (Result<List<BleShieldNativeService>>) -> Unit)
-  fun readValue(deviceId: String, service: String, characteristic: String, callback: (Result<ByteArray>) -> Unit)
-  fun readDescriptorValue(deviceId: String, service: String, characteristic: String, descriptor: String, callback: (Result<ByteArray>) -> Unit)
+  fun readValue(deviceId: String, service: String, characteristic: String, serviceInstanceId: Long?, characteristicInstanceId: Long?, callback: (Result<ByteArray>) -> Unit)
+  fun readDescriptorValue(deviceId: String, service: String, characteristic: String, descriptor: String, serviceInstanceId: Long?, characteristicInstanceId: Long?, descriptorInstanceId: Long?, callback: (Result<ByteArray>) -> Unit)
   fun requestMtu(deviceId: String, expectedMtu: Long, callback: (Result<Long>) -> Unit)
-  fun writeValue(deviceId: String, service: String, characteristic: String, value: ByteArray, bleOutputProperty: BleOutputProperty, callback: (Result<Unit>) -> Unit)
-  fun writeDescriptorValue(deviceId: String, service: String, characteristic: String, descriptor: String, value: ByteArray, callback: (Result<Unit>) -> Unit)
+  fun writeValue(deviceId: String, service: String, characteristic: String, value: ByteArray, bleOutputProperty: BleOutputProperty, serviceInstanceId: Long?, characteristicInstanceId: Long?, callback: (Result<Unit>) -> Unit)
+  fun writeDescriptorValue(deviceId: String, service: String, characteristic: String, descriptor: String, value: ByteArray, serviceInstanceId: Long?, characteristicInstanceId: Long?, descriptorInstanceId: Long?, callback: (Result<Unit>) -> Unit)
   fun isPaired(deviceId: String, callback: (Result<Boolean>) -> Unit)
   fun pair(deviceId: String, callback: (Result<Boolean>) -> Unit)
   fun unPair(deviceId: String, callback: (Result<Unit>) -> Unit)
@@ -1992,7 +2016,9 @@ interface BleShieldNativePlatformChannel {
             val serviceArg = args[1] as String
             val characteristicArg = args[2] as String
             val bleInputPropertyArg = args[3] as BleInputProperty
-            api.setNotifiable(deviceIdArg, serviceArg, characteristicArg, bleInputPropertyArg) { result: Result<Unit> ->
+            val serviceInstanceIdArg = args[4] as Long?
+            val characteristicInstanceIdArg = args[5] as Long?
+            api.setNotifiable(deviceIdArg, serviceArg, characteristicArg, bleInputPropertyArg, serviceInstanceIdArg, characteristicInstanceIdArg) { result: Result<Unit> ->
               val error = result.exceptionOrNull()
               if (error != null) {
                 reply.reply(BleShieldNativePigeonUtils.wrapError(error))
@@ -2035,7 +2061,9 @@ interface BleShieldNativePlatformChannel {
             val deviceIdArg = args[0] as String
             val serviceArg = args[1] as String
             val characteristicArg = args[2] as String
-            api.readValue(deviceIdArg, serviceArg, characteristicArg) { result: Result<ByteArray> ->
+            val serviceInstanceIdArg = args[3] as Long?
+            val characteristicInstanceIdArg = args[4] as Long?
+            api.readValue(deviceIdArg, serviceArg, characteristicArg, serviceInstanceIdArg, characteristicInstanceIdArg) { result: Result<ByteArray> ->
               val error = result.exceptionOrNull()
               if (error != null) {
                 reply.reply(BleShieldNativePigeonUtils.wrapError(error))
@@ -2058,7 +2086,10 @@ interface BleShieldNativePlatformChannel {
             val serviceArg = args[1] as String
             val characteristicArg = args[2] as String
             val descriptorArg = args[3] as String
-            api.readDescriptorValue(deviceIdArg, serviceArg, characteristicArg, descriptorArg) { result: Result<ByteArray> ->
+            val serviceInstanceIdArg = args[4] as Long?
+            val characteristicInstanceIdArg = args[5] as Long?
+            val descriptorInstanceIdArg = args[6] as Long?
+            api.readDescriptorValue(deviceIdArg, serviceArg, characteristicArg, descriptorArg, serviceInstanceIdArg, characteristicInstanceIdArg, descriptorInstanceIdArg) { result: Result<ByteArray> ->
               val error = result.exceptionOrNull()
               if (error != null) {
                 reply.reply(BleShieldNativePigeonUtils.wrapError(error))
@@ -2103,7 +2134,9 @@ interface BleShieldNativePlatformChannel {
             val characteristicArg = args[2] as String
             val valueArg = args[3] as ByteArray
             val bleOutputPropertyArg = args[4] as BleOutputProperty
-            api.writeValue(deviceIdArg, serviceArg, characteristicArg, valueArg, bleOutputPropertyArg) { result: Result<Unit> ->
+            val serviceInstanceIdArg = args[5] as Long?
+            val characteristicInstanceIdArg = args[6] as Long?
+            api.writeValue(deviceIdArg, serviceArg, characteristicArg, valueArg, bleOutputPropertyArg, serviceInstanceIdArg, characteristicInstanceIdArg) { result: Result<Unit> ->
               val error = result.exceptionOrNull()
               if (error != null) {
                 reply.reply(BleShieldNativePigeonUtils.wrapError(error))
@@ -2126,7 +2159,10 @@ interface BleShieldNativePlatformChannel {
             val characteristicArg = args[2] as String
             val descriptorArg = args[3] as String
             val valueArg = args[4] as ByteArray
-            api.writeDescriptorValue(deviceIdArg, serviceArg, characteristicArg, descriptorArg, valueArg) { result: Result<Unit> ->
+            val serviceInstanceIdArg = args[5] as Long?
+            val characteristicInstanceIdArg = args[6] as Long?
+            val descriptorInstanceIdArg = args[7] as Long?
+            api.writeDescriptorValue(deviceIdArg, serviceArg, characteristicArg, descriptorArg, valueArg, serviceInstanceIdArg, characteristicInstanceIdArg, descriptorInstanceIdArg) { result: Result<Unit> ->
               val error = result.exceptionOrNull()
               if (error != null) {
                 reply.reply(BleShieldNativePigeonUtils.wrapError(error))
@@ -2390,12 +2426,17 @@ class BleShieldNativeCallbackChannel(private val binaryMessenger: BinaryMessenge
       } 
     }
   }
-  fun onValueChanged(deviceIdArg: String, characteristicIdArg: String, valueArg: ByteArray, timestampArg: Long?, callback: (Result<Unit>) -> Unit)
+  /**
+   * [serviceId], [serviceInstanceId] and [characteristicInstanceId] say
+   * which attribute sent the value when several share [characteristicId];
+   * `null` where the platform has no instance ids (Windows).
+   */
+  fun onValueChanged(deviceIdArg: String, characteristicIdArg: String, valueArg: ByteArray, timestampArg: Long?, serviceIdArg: String?, serviceInstanceIdArg: Long?, characteristicInstanceIdArg: Long?, callback: (Result<Unit>) -> Unit)
 {
     val separatedMessageChannelSuffix = if (messageChannelSuffix.isNotEmpty()) ".$messageChannelSuffix" else ""
     val channelName = "dev.flutter.pigeon.ble_shield.BleShieldNativeCallbackChannel.onValueChanged$separatedMessageChannelSuffix"
     val channel = BasicMessageChannel<Any?>(binaryMessenger, channelName, codec)
-    channel.send(listOf(deviceIdArg, characteristicIdArg, valueArg, timestampArg)) {
+    channel.send(listOf(deviceIdArg, characteristicIdArg, valueArg, timestampArg, serviceIdArg, serviceInstanceIdArg, characteristicInstanceIdArg)) {
       if (it is List<*>) {
         if (it.size > 1) {
           callback(Result.failure(FlutterError(it[0] as String, it[1] as String, it[2] as String?)))

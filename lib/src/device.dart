@@ -100,6 +100,10 @@ class ShieldDevice {
     }
     if (!change.isConnected && change.error != null) _lastFailure = change;
     final wasConnected = isConnected;
+    // The native "connected" event may arrive after connect() already marked
+    // the link: it is the same connection, so the epoch must not move (a
+    // discovery running across it would be thrown away).
+    if (change.isConnected && wasConnected) return;
     _setConnected(change.isConnected);
     if (!change.isConnected && wasConnected) _onDropped();
   }
@@ -257,15 +261,21 @@ class ShieldDevice {
   int _connectionEpoch = 0;
   List<ShieldService>? _services;
 
+  /// Whether [_services] carries descriptors.
+  bool _servicesHaveDescriptors = false;
+
   /// Service UUIDs of the last discovery, kept across connections; only used
   /// to filter [BleShield.systemDevices].
   Set<String> _lastKnownServices = const {};
   Future<List<ShieldService>>? _discovering;
+  Future<List<ShieldService>>? _discoveringWithDescriptors;
   final Set<String> _notifying = {};
 
   void _forgetConnection() {
     _services = null;
+    _servicesHaveDescriptors = false;
     _discovering = null;
+    _discoveringWithDescriptors = null;
     _notifying.clear();
     _mtu.set(null);
     _connectionParameters.set(null);
@@ -274,34 +284,152 @@ class ShieldDevice {
   /// Services of the current connection. The first call of every connection
   /// runs a real native discovery; later calls return its result until the
   /// device disconnects. Concurrent calls share one discovery.
-  Future<List<ShieldService>> discoverServices({Duration? timeout}) {
+  ///
+  /// With [withDescriptors], each [ShieldCharacteristic.descriptors] is
+  /// filled. Discovering descriptors costs one more exchange per
+  /// characteristic on iOS/macOS, so it is opt-in. A call with
+  /// [withDescriptors] after a discovery without them runs a new native
+  /// discovery, whose result is returned from then on; characteristics
+  /// returned earlier keep their empty [ShieldCharacteristic.descriptors].
+  Future<List<ShieldService>> discoverServices({
+    Duration? timeout,
+    bool withDescriptors = false,
+  }) {
     _checkAlive();
     if (!isConnected) {
       return Future.error(ShieldError(
           ShieldErrorCode.notConnected, '$remoteId is not connected'));
     }
     final cached = _services;
-    if (cached != null) return Future.value(cached);
+    if (cached != null && (_servicesHaveDescriptors || !withDescriptors)) {
+      return Future.value(cached);
+    }
+    if (withDescriptors) {
+      return _discoveringWithDescriptors ??=
+          _discover(timeout, withDescriptors: true);
+    }
+    // A discovery with descriptors in flight also answers this call.
+    return _discoveringWithDescriptors ??
+        (_discovering ??= _discover(timeout, withDescriptors: false));
+  }
+
+  Future<List<ShieldService>> _discover(
+    Duration? timeout, {
+    required bool withDescriptors,
+  }) {
     final epoch = _connectionEpoch;
     final t = timeout ?? _shield.gattTimeout;
-    return _discovering ??= _gatt(
+    return _gatt(
       ShieldOperation.discover,
-      () => BleShieldNative.discoverServices(remoteId, timeout: t),
+      () => BleShieldNative.discoverServices(remoteId,
+          withDescriptors: withDescriptors, timeout: t),
     ).then((native) {
-      final services = List<ShieldService>.unmodifiable(native.map((s) {
-        final serviceUuid = canonicalUuid(s.uuid);
-        return ShieldService._(
-          serviceUuid,
-          List.unmodifiable(s.characteristics.map((c) => ShieldCharacteristic._(
-              this, serviceUuid, canonicalUuid(c.uuid), c.properties))),
-        );
-      }));
+      final servicePositions = _ordinals(native, (s) => canonicalUuid(s.uuid));
+      final services = List<ShieldService>.unmodifiable([
+        for (var i = 0; i < native.length; i++)
+          _shieldService(native[i], servicePositions[i], epoch,
+              withDescriptors: withDescriptors),
+      ]);
       _lastKnownServices = {for (final s in services) s.uuid};
-      if (epoch == _connectionEpoch && isConnected) _services = services;
+      // A discovery without descriptors never replaces one with them.
+      if (epoch == _connectionEpoch &&
+          isConnected &&
+          (withDescriptors || !_servicesHaveDescriptors)) {
+        _services = services;
+        _servicesHaveDescriptors = withDescriptors;
+      }
       return services;
     }).whenComplete(() {
-      if (epoch == _connectionEpoch) _discovering = null;
+      if (epoch != _connectionEpoch) return;
+      if (withDescriptors) {
+        _discoveringWithDescriptors = null;
+      } else {
+        _discovering = null;
+      }
     });
+  }
+
+  ShieldService _shieldService(
+    BleService native,
+    ({int ordinal, bool repeated}) position,
+    int epoch, {
+    required bool withDescriptors,
+  }) {
+    final serviceUuid = canonicalUuid(native.uuid);
+    final characteristics = native.characteristics;
+    final positions = _ordinals(characteristics, (c) => canonicalUuid(c.uuid));
+    return ShieldService._(
+      serviceUuid,
+      List.unmodifiable([
+        for (var i = 0; i < characteristics.length; i++)
+          ShieldCharacteristic._(
+            this,
+            serviceUuid,
+            canonicalUuid(characteristics[i].uuid),
+            characteristics[i].properties,
+            descriptors: withDescriptors
+                ? characteristics[i].descriptors.map((d) =>
+                    (uuid: canonicalUuid(d.uuid), instanceId: d.instanceId))
+                : const [],
+            instanceId: characteristics[i].instanceId,
+            serviceInstanceId: native.instanceId,
+            serviceOrdinal: position.ordinal,
+            ordinal: positions[i].ordinal,
+            ambiguous: position.repeated || positions[i].repeated,
+            epoch: epoch,
+          ),
+      ]),
+      instanceId: native.instanceId,
+    );
+  }
+
+  /// The characteristic of the current connection in the position of
+  /// [handle] (same UUIDs, same place among the attributes sharing them), or
+  /// `null` when this connection has no discovery or no such attribute.
+  ShieldCharacteristic? _match(ShieldCharacteristic handle) {
+    final services = _services;
+    if (services == null) return null;
+    final sameService =
+        services.where((s) => s.uuid == handle.serviceUuid).toList();
+    if (handle._serviceOrdinal >= sameService.length) return null;
+    final same = sameService[handle._serviceOrdinal]
+        .characteristics
+        .where((c) => c.uuid == handle.uuid)
+        .toList();
+    return handle._ordinal < same.length ? same[handle._ordinal] : null;
+  }
+
+  /// Asks for an ATT MTU of [desired] (23 to 517) and returns the MTU in
+  /// use, which may differ. Runs under the global GATT lock.
+  ///
+  /// Android negotiates. iOS, macOS and Windows negotiate on their own and
+  /// return the current MTU. Web throws [ShieldErrorCode.unsupported]. The
+  /// result is also published on [mtu]. Concurrent calls run one after the
+  /// other, like every GATT operation.
+  Future<int> requestMtu(int desired, {Duration? timeout}) async {
+    _checkAlive();
+    if (desired < 23 || desired > 517) {
+      throw ShieldError(ShieldErrorCode.invalidArgument,
+          'MTU must be between 23 and 517, got $desired');
+    }
+    final epoch = _connectionEpoch;
+    final t = timeout ?? _shield.gattTimeout;
+    final result = await _gatt(
+      ShieldOperation.mtu,
+      () => BleShieldNative.requestMtu(remoteId, desired, timeout: t),
+    );
+    if (epoch == _connectionEpoch && isConnected) _setMtu(result);
+    return result;
+  }
+
+  /// RSSI of the current connection, in dBm. Runs under the global GATT
+  /// lock. Throws [ShieldErrorCode.unsupported] on Windows and Web.
+  Future<int> readRssi({Duration? timeout}) {
+    final t = timeout ?? _shield.gattTimeout;
+    return _gatt(
+      ShieldOperation.rssi,
+      () => BleShieldNative.readRssi(remoteId, timeout: t),
+    );
   }
 
   /// Runs a GATT operation under the global lock, on a connected

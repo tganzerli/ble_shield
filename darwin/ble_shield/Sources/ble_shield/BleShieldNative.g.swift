@@ -480,43 +480,55 @@ struct UniversalDevicePickerResult: Hashable, CustomStringConvertible {
 
 /// Central/GATT models
 ///
+/// [instanceId] (here and on the characteristic and descriptor) tells apart
+/// attributes that share a UUID, within the connection whose discovery
+/// reported it. `null` where the platform has none (Windows). Android: the
+/// service and characteristic `getInstanceId()`, the descriptor index. Apple:
+/// the discovery order. Pass it back in the GATT calls below; `null` there
+/// resolves by UUID.
+///
 /// Generated class from Pigeon that represents data sent in messages.
 struct BleShieldNativeService: Hashable, CustomStringConvertible {
   var uuid: String
   var characteristics: [BleShieldNativeCharacteristic]? = nil
+  var instanceId: Int64? = nil
 
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
   static func fromList(_ pigeonVar_list: [Any?]) -> BleShieldNativeService? {
     let uuid = pigeonVar_list[0] as! String
     let characteristics: [BleShieldNativeCharacteristic]? = nilOrValue(pigeonVar_list[1])
+    let instanceId: Int64? = nilOrValue(pigeonVar_list[2])
 
     return BleShieldNativeService(
       uuid: uuid,
-      characteristics: characteristics
+      characteristics: characteristics,
+      instanceId: instanceId
     )
   }
   func toList() -> [Any?] {
     return [
       uuid,
       characteristics,
+      instanceId,
     ]
   }
   static func == (lhs: BleShieldNativeService, rhs: BleShieldNativeService) -> Bool {
     if Swift.type(of: lhs) != Swift.type(of: rhs) {
       return false
     }
-    return BleShieldNativePigeonInternal.deepEquals(lhs.uuid, rhs.uuid) && BleShieldNativePigeonInternal.deepEquals(lhs.characteristics, rhs.characteristics)
+    return BleShieldNativePigeonInternal.deepEquals(lhs.uuid, rhs.uuid) && BleShieldNativePigeonInternal.deepEquals(lhs.characteristics, rhs.characteristics) && BleShieldNativePigeonInternal.deepEquals(lhs.instanceId, rhs.instanceId)
   }
 
   func hash(into hasher: inout Hasher) {
     hasher.combine("BleShieldNativeService")
     BleShieldNativePigeonInternal.deepHash(value: uuid, hasher: &hasher)
     BleShieldNativePigeonInternal.deepHash(value: characteristics, hasher: &hasher)
+    BleShieldNativePigeonInternal.deepHash(value: instanceId, hasher: &hasher)
   }
 
   public var description: String {
-    return "BleShieldNativeService(uuid: \(String(describing: uuid)), characteristics: \(String(describing: characteristics)))"
+    return "BleShieldNativeService(uuid: \(String(describing: uuid)), characteristics: \(String(describing: characteristics)), instanceId: \(String(describing: instanceId)))"
   }
 }
 
@@ -525,6 +537,7 @@ struct BleShieldNativeCharacteristic: Hashable, CustomStringConvertible {
   var uuid: String
   var properties: [CharacteristicProperty]
   var descriptors: [BleShieldNativeDescriptor]
+  var instanceId: Int64? = nil
 
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
@@ -532,11 +545,13 @@ struct BleShieldNativeCharacteristic: Hashable, CustomStringConvertible {
     let uuid = pigeonVar_list[0] as! String
     let properties = pigeonVar_list[1] as! [CharacteristicProperty]
     let descriptors = pigeonVar_list[2] as! [BleShieldNativeDescriptor]
+    let instanceId: Int64? = nilOrValue(pigeonVar_list[3])
 
     return BleShieldNativeCharacteristic(
       uuid: uuid,
       properties: properties,
-      descriptors: descriptors
+      descriptors: descriptors,
+      instanceId: instanceId
     )
   }
   func toList() -> [Any?] {
@@ -544,13 +559,14 @@ struct BleShieldNativeCharacteristic: Hashable, CustomStringConvertible {
       uuid,
       properties,
       descriptors,
+      instanceId,
     ]
   }
   static func == (lhs: BleShieldNativeCharacteristic, rhs: BleShieldNativeCharacteristic) -> Bool {
     if Swift.type(of: lhs) != Swift.type(of: rhs) {
       return false
     }
-    return BleShieldNativePigeonInternal.deepEquals(lhs.uuid, rhs.uuid) && BleShieldNativePigeonInternal.deepEquals(lhs.properties, rhs.properties) && BleShieldNativePigeonInternal.deepEquals(lhs.descriptors, rhs.descriptors)
+    return BleShieldNativePigeonInternal.deepEquals(lhs.uuid, rhs.uuid) && BleShieldNativePigeonInternal.deepEquals(lhs.properties, rhs.properties) && BleShieldNativePigeonInternal.deepEquals(lhs.descriptors, rhs.descriptors) && BleShieldNativePigeonInternal.deepEquals(lhs.instanceId, rhs.instanceId)
   }
 
   func hash(into hasher: inout Hasher) {
@@ -558,45 +574,51 @@ struct BleShieldNativeCharacteristic: Hashable, CustomStringConvertible {
     BleShieldNativePigeonInternal.deepHash(value: uuid, hasher: &hasher)
     BleShieldNativePigeonInternal.deepHash(value: properties, hasher: &hasher)
     BleShieldNativePigeonInternal.deepHash(value: descriptors, hasher: &hasher)
+    BleShieldNativePigeonInternal.deepHash(value: instanceId, hasher: &hasher)
   }
 
   public var description: String {
-    return "BleShieldNativeCharacteristic(uuid: \(String(describing: uuid)), properties: \(String(describing: properties)), descriptors: \(String(describing: descriptors)))"
+    return "BleShieldNativeCharacteristic(uuid: \(String(describing: uuid)), properties: \(String(describing: properties)), descriptors: \(String(describing: descriptors)), instanceId: \(String(describing: instanceId)))"
   }
 }
 
 /// Generated class from Pigeon that represents data sent in messages.
 struct BleShieldNativeDescriptor: Hashable, CustomStringConvertible {
   var uuid: String
+  var instanceId: Int64? = nil
 
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
   static func fromList(_ pigeonVar_list: [Any?]) -> BleShieldNativeDescriptor? {
     let uuid = pigeonVar_list[0] as! String
+    let instanceId: Int64? = nilOrValue(pigeonVar_list[1])
 
     return BleShieldNativeDescriptor(
-      uuid: uuid
+      uuid: uuid,
+      instanceId: instanceId
     )
   }
   func toList() -> [Any?] {
     return [
-      uuid
+      uuid,
+      instanceId,
     ]
   }
   static func == (lhs: BleShieldNativeDescriptor, rhs: BleShieldNativeDescriptor) -> Bool {
     if Swift.type(of: lhs) != Swift.type(of: rhs) {
       return false
     }
-    return BleShieldNativePigeonInternal.deepEquals(lhs.uuid, rhs.uuid)
+    return BleShieldNativePigeonInternal.deepEquals(lhs.uuid, rhs.uuid) && BleShieldNativePigeonInternal.deepEquals(lhs.instanceId, rhs.instanceId)
   }
 
   func hash(into hasher: inout Hasher) {
     hasher.combine("BleShieldNativeDescriptor")
     BleShieldNativePigeonInternal.deepHash(value: uuid, hasher: &hasher)
+    BleShieldNativePigeonInternal.deepHash(value: instanceId, hasher: &hasher)
   }
 
   public var description: String {
-    return "BleShieldNativeDescriptor(uuid: \(String(describing: uuid)))"
+    return "BleShieldNativeDescriptor(uuid: \(String(describing: uuid)), instanceId: \(String(describing: instanceId)))"
   }
 }
 
@@ -1581,13 +1603,16 @@ protocol BleShieldNativePlatformChannel {
   func requestDevice(options: AppleAccessorySetupOptions, completion: @escaping (Result<UniversalDevicePickerResult, Error>) -> Void)
   func connect(deviceId: String, autoConnect: Bool?, platformConfig: ConnectionPlatformConfig?) throws
   func disconnect(deviceId: String) throws
-  func setNotifiable(deviceId: String, service: String, characteristic: String, bleInputProperty: BleInputProperty, completion: @escaping (Result<Void, Error>) -> Void)
+  /// The trailing instance ids of the GATT calls pick one attribute among
+  /// those sharing a UUID (see [BleShieldNativeService]); `null` resolves by
+  /// UUID. An id the device does not have fails with `characteristicNotFound`.
+  func setNotifiable(deviceId: String, service: String, characteristic: String, bleInputProperty: BleInputProperty, serviceInstanceId: Int64?, characteristicInstanceId: Int64?, completion: @escaping (Result<Void, Error>) -> Void)
   func discoverServices(deviceId: String, withDescriptors: Bool, platformConfig: DiscoverServicesPlatformConfig?, completion: @escaping (Result<[BleShieldNativeService], Error>) -> Void)
-  func readValue(deviceId: String, service: String, characteristic: String, completion: @escaping (Result<FlutterStandardTypedData, Error>) -> Void)
-  func readDescriptorValue(deviceId: String, service: String, characteristic: String, descriptor: String, completion: @escaping (Result<FlutterStandardTypedData, Error>) -> Void)
+  func readValue(deviceId: String, service: String, characteristic: String, serviceInstanceId: Int64?, characteristicInstanceId: Int64?, completion: @escaping (Result<FlutterStandardTypedData, Error>) -> Void)
+  func readDescriptorValue(deviceId: String, service: String, characteristic: String, descriptor: String, serviceInstanceId: Int64?, characteristicInstanceId: Int64?, descriptorInstanceId: Int64?, completion: @escaping (Result<FlutterStandardTypedData, Error>) -> Void)
   func requestMtu(deviceId: String, expectedMtu: Int64, completion: @escaping (Result<Int64, Error>) -> Void)
-  func writeValue(deviceId: String, service: String, characteristic: String, value: FlutterStandardTypedData, bleOutputProperty: BleOutputProperty, completion: @escaping (Result<Void, Error>) -> Void)
-  func writeDescriptorValue(deviceId: String, service: String, characteristic: String, descriptor: String, value: FlutterStandardTypedData, completion: @escaping (Result<Void, Error>) -> Void)
+  func writeValue(deviceId: String, service: String, characteristic: String, value: FlutterStandardTypedData, bleOutputProperty: BleOutputProperty, serviceInstanceId: Int64?, characteristicInstanceId: Int64?, completion: @escaping (Result<Void, Error>) -> Void)
+  func writeDescriptorValue(deviceId: String, service: String, characteristic: String, descriptor: String, value: FlutterStandardTypedData, serviceInstanceId: Int64?, characteristicInstanceId: Int64?, descriptorInstanceId: Int64?, completion: @escaping (Result<Void, Error>) -> Void)
   func isPaired(deviceId: String, completion: @escaping (Result<Bool, Error>) -> Void)
   func pair(deviceId: String, completion: @escaping (Result<Bool, Error>) -> Void)
   func unPair(deviceId: String, completion: @escaping (Result<Void, Error>) -> Void)
@@ -1774,6 +1799,9 @@ class BleShieldNativePlatformChannelSetup {
     } else {
       disconnectChannel.setMessageHandler(nil)
     }
+    /// The trailing instance ids of the GATT calls pick one attribute among
+    /// those sharing a UUID (see [BleShieldNativeService]); `null` resolves by
+    /// UUID. An id the device does not have fails with `characteristicNotFound`.
     let setNotifiableChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.ble_shield.BleShieldNativePlatformChannel.setNotifiable\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
     if let api = api {
       setNotifiableChannel.setMessageHandler { message, reply in
@@ -1782,7 +1810,9 @@ class BleShieldNativePlatformChannelSetup {
         let serviceArg = args[1] as! String
         let characteristicArg = args[2] as! String
         let bleInputPropertyArg = args[3] as! BleInputProperty
-        api.setNotifiable(deviceId: deviceIdArg, service: serviceArg, characteristic: characteristicArg, bleInputProperty: bleInputPropertyArg) { result in
+        let serviceInstanceIdArg: Int64? = nilOrValue(args[4])
+        let characteristicInstanceIdArg: Int64? = nilOrValue(args[5])
+        api.setNotifiable(deviceId: deviceIdArg, service: serviceArg, characteristic: characteristicArg, bleInputProperty: bleInputPropertyArg, serviceInstanceId: serviceInstanceIdArg, characteristicInstanceId: characteristicInstanceIdArg) { result in
           switch result {
           case .success:
             reply(wrapResult(nil))
@@ -1820,7 +1850,9 @@ class BleShieldNativePlatformChannelSetup {
         let deviceIdArg = args[0] as! String
         let serviceArg = args[1] as! String
         let characteristicArg = args[2] as! String
-        api.readValue(deviceId: deviceIdArg, service: serviceArg, characteristic: characteristicArg) { result in
+        let serviceInstanceIdArg: Int64? = nilOrValue(args[3])
+        let characteristicInstanceIdArg: Int64? = nilOrValue(args[4])
+        api.readValue(deviceId: deviceIdArg, service: serviceArg, characteristic: characteristicArg, serviceInstanceId: serviceInstanceIdArg, characteristicInstanceId: characteristicInstanceIdArg) { result in
           switch result {
           case .success(let res):
             reply(wrapResult(res))
@@ -1840,7 +1872,10 @@ class BleShieldNativePlatformChannelSetup {
         let serviceArg = args[1] as! String
         let characteristicArg = args[2] as! String
         let descriptorArg = args[3] as! String
-        api.readDescriptorValue(deviceId: deviceIdArg, service: serviceArg, characteristic: characteristicArg, descriptor: descriptorArg) { result in
+        let serviceInstanceIdArg: Int64? = nilOrValue(args[4])
+        let characteristicInstanceIdArg: Int64? = nilOrValue(args[5])
+        let descriptorInstanceIdArg: Int64? = nilOrValue(args[6])
+        api.readDescriptorValue(deviceId: deviceIdArg, service: serviceArg, characteristic: characteristicArg, descriptor: descriptorArg, serviceInstanceId: serviceInstanceIdArg, characteristicInstanceId: characteristicInstanceIdArg, descriptorInstanceId: descriptorInstanceIdArg) { result in
           switch result {
           case .success(let res):
             reply(wrapResult(res))
@@ -1879,7 +1914,9 @@ class BleShieldNativePlatformChannelSetup {
         let characteristicArg = args[2] as! String
         let valueArg = args[3] as! FlutterStandardTypedData
         let bleOutputPropertyArg = args[4] as! BleOutputProperty
-        api.writeValue(deviceId: deviceIdArg, service: serviceArg, characteristic: characteristicArg, value: valueArg, bleOutputProperty: bleOutputPropertyArg) { result in
+        let serviceInstanceIdArg: Int64? = nilOrValue(args[5])
+        let characteristicInstanceIdArg: Int64? = nilOrValue(args[6])
+        api.writeValue(deviceId: deviceIdArg, service: serviceArg, characteristic: characteristicArg, value: valueArg, bleOutputProperty: bleOutputPropertyArg, serviceInstanceId: serviceInstanceIdArg, characteristicInstanceId: characteristicInstanceIdArg) { result in
           switch result {
           case .success:
             reply(wrapResult(nil))
@@ -1900,7 +1937,10 @@ class BleShieldNativePlatformChannelSetup {
         let characteristicArg = args[2] as! String
         let descriptorArg = args[3] as! String
         let valueArg = args[4] as! FlutterStandardTypedData
-        api.writeDescriptorValue(deviceId: deviceIdArg, service: serviceArg, characteristic: characteristicArg, descriptor: descriptorArg, value: valueArg) { result in
+        let serviceInstanceIdArg: Int64? = nilOrValue(args[5])
+        let characteristicInstanceIdArg: Int64? = nilOrValue(args[6])
+        let descriptorInstanceIdArg: Int64? = nilOrValue(args[7])
+        api.writeDescriptorValue(deviceId: deviceIdArg, service: serviceArg, characteristic: characteristicArg, descriptor: descriptorArg, value: valueArg, serviceInstanceId: serviceInstanceIdArg, characteristicInstanceId: characteristicInstanceIdArg, descriptorInstanceId: descriptorInstanceIdArg) { result in
           switch result {
           case .success:
             reply(wrapResult(nil))
@@ -2066,7 +2106,10 @@ protocol BleShieldNativeCallbackChannelProtocol {
   /// `SCANNING_TOO_FREQUENTLY` the scanner throttle retries by itself.
   /// Apple has no scan-failure callback and never sends it.
   func onScanFailed(errorCode errorCodeArg: Int64, completion: @escaping (Result<Void, PigeonError>) -> Void)
-  func onValueChanged(deviceId deviceIdArg: String, characteristicId characteristicIdArg: String, value valueArg: FlutterStandardTypedData, timestamp timestampArg: Int64?, completion: @escaping (Result<Void, PigeonError>) -> Void)
+  /// [serviceId], [serviceInstanceId] and [characteristicInstanceId] say
+  /// which attribute sent the value when several share [characteristicId];
+  /// `null` where the platform has no instance ids (Windows).
+  func onValueChanged(deviceId deviceIdArg: String, characteristicId characteristicIdArg: String, value valueArg: FlutterStandardTypedData, timestamp timestampArg: Int64?, serviceId serviceIdArg: String?, serviceInstanceId serviceInstanceIdArg: Int64?, characteristicInstanceId characteristicInstanceIdArg: Int64?, completion: @escaping (Result<Void, PigeonError>) -> Void)
   /// [errorCode] classifies a failed connection or an unexpected disconnect
   /// (`deviceDisconnected`, `connectionTimeout`, `connectionFailed`, ...),
   /// mapped on the native side from `CBError.Code` (Apple) or the GATT
@@ -2174,10 +2217,13 @@ class BleShieldNativeCallbackChannel: BleShieldNativeCallbackChannelProtocol {
       }
     }
   }
-  func onValueChanged(deviceId deviceIdArg: String, characteristicId characteristicIdArg: String, value valueArg: FlutterStandardTypedData, timestamp timestampArg: Int64?, completion: @escaping (Result<Void, PigeonError>) -> Void) {
+  /// [serviceId], [serviceInstanceId] and [characteristicInstanceId] say
+  /// which attribute sent the value when several share [characteristicId];
+  /// `null` where the platform has no instance ids (Windows).
+  func onValueChanged(deviceId deviceIdArg: String, characteristicId characteristicIdArg: String, value valueArg: FlutterStandardTypedData, timestamp timestampArg: Int64?, serviceId serviceIdArg: String?, serviceInstanceId serviceInstanceIdArg: Int64?, characteristicInstanceId characteristicInstanceIdArg: Int64?, completion: @escaping (Result<Void, PigeonError>) -> Void) {
     let channelName: String = "dev.flutter.pigeon.ble_shield.BleShieldNativeCallbackChannel.onValueChanged\(messageChannelSuffix)"
     let channel = FlutterBasicMessageChannel(name: channelName, binaryMessenger: binaryMessenger, codec: codec)
-    channel.sendMessage([deviceIdArg, characteristicIdArg, valueArg, timestampArg] as [Any?]) { response in
+    channel.sendMessage([deviceIdArg, characteristicIdArg, valueArg, timestampArg, serviceIdArg, serviceInstanceIdArg, characteristicInstanceIdArg] as [Any?]) { response in
       guard let listResponse = response as? [Any?] else {
         completion(.failure(createConnectionError(withChannelName: channelName)))
         return

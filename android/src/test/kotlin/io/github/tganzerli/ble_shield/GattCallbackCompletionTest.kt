@@ -339,7 +339,7 @@ internal class GattCallbackCompletionTest {
         }
         plugin.gattRegistry().put(gatt)
 
-        plugin.readValue(deviceAddress, serviceUuid.toString(), charUuid.toString()) {
+        plugin.readValue(deviceAddress, serviceUuid.toString(), charUuid.toString(), null, null) {
             reads.add(it)
         }
         drainMainLooper()
@@ -362,7 +362,7 @@ internal class GattCallbackCompletionTest {
         Mockito.`when`(gatt.readCharacteristic(characteristic)).thenReturn(false)
         plugin.gattRegistry().put(gatt)
 
-        plugin.readValue(deviceAddress, serviceUuid.toString(), charUuid.toString()) {
+        plugin.readValue(deviceAddress, serviceUuid.toString(), charUuid.toString(), null, null) {
             reads.add(it)
         }
 
@@ -391,7 +391,7 @@ internal class GattCallbackCompletionTest {
             }
             plugin.gattRegistry().put(gatt)
 
-            plugin.readValue(deviceAddress, serviceUuid.toString(), charUuid.toString()) {
+            plugin.readValue(deviceAddress, serviceUuid.toString(), charUuid.toString(), null, null) {
                 reads.add(it)
             }
 
@@ -417,7 +417,7 @@ internal class GattCallbackCompletionTest {
             .thenThrow(IllegalStateException("Read failed"))
         plugin.gattRegistry().put(gatt)
 
-        plugin.readValue(deviceAddress, serviceUuid.toString(), charUuid.toString()) {
+        plugin.readValue(deviceAddress, serviceUuid.toString(), charUuid.toString(), null, null) {
             reads.add(it)
         }
         drainMainLooper()

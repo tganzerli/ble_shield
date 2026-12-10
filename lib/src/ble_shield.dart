@@ -835,9 +835,11 @@ class BleShield {
 
   /// Brings the native scan in line with the leases that want it: stopped
   /// when none does; started, or restarted when the union of their filters
-  /// or their most aggressive mode grew. A narrower union keeps the running
-  /// scan: ble_shield filters each lease in Dart, and a restart would spend
-  /// one of Android's scanner starts. Throws the native start failure.
+  /// or their most aggressive mode grew, or when an unfiltered scan is
+  /// running and every lease has a filter again. A narrower filtered union
+  /// keeps the running scan: ble_shield filters each lease in Dart, and a
+  /// restart would spend one of Android's scanner starts. Throws the native
+  /// start failure.
   Future<void> _reconcileScan() async {
     List<_ScanLease> wanting;
     while (true) {
@@ -906,8 +908,12 @@ class BleShield {
 
   bool _covers(List<_ScanLease> wanting) {
     final union = _unionOf(wanting);
-    final filterCovers = _nativeServices.isEmpty ||
-        (union.isNotEmpty && _nativeServices.containsAll(union));
+    // An unfiltered native scan is not a superset of a filtered one: Android
+    // delivers nothing unfiltered with the screen off, iOS nothing in the
+    // background. Once every lease has a filter again, restart with it.
+    final filterCovers = _nativeServices.isEmpty
+        ? union.isEmpty
+        : union.isNotEmpty && _nativeServices.containsAll(union);
     final modeCovers =
         wanting.every((l) => _modeRank(_nativeMode) >= _modeRank(l.mode));
     return filterCovers && modeCovers;

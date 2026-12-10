@@ -127,22 +127,37 @@ enum CharacteristicProperty {
 }
 
 /// Central/GATT models
+///
+/// [instanceId] (here and on the characteristic and descriptor) tells apart
+/// attributes that share a UUID, within the connection whose discovery
+/// reported it. `null` where the platform has none (Windows). Android: the
+/// service and characteristic `getInstanceId()`, the descriptor index. Apple:
+/// the discovery order. Pass it back in the GATT calls below; `null` there
+/// resolves by UUID.
 class BleShieldNativeService {
   String uuid;
   List<BleShieldNativeCharacteristic>? characteristics;
-  BleShieldNativeService(this.uuid, this.characteristics);
+  int? instanceId;
+  BleShieldNativeService(this.uuid, this.characteristics, this.instanceId);
 }
 
 class BleShieldNativeCharacteristic {
   String uuid;
   List<CharacteristicProperty> properties;
   List<BleShieldNativeDescriptor> descriptors;
-  BleShieldNativeCharacteristic(this.uuid, this.properties, this.descriptors);
+  int? instanceId;
+  BleShieldNativeCharacteristic(
+    this.uuid,
+    this.properties,
+    this.descriptors,
+    this.instanceId,
+  );
 }
 
 class BleShieldNativeDescriptor {
   String uuid;
-  BleShieldNativeDescriptor(this.uuid);
+  int? instanceId;
+  BleShieldNativeDescriptor(this.uuid, this.instanceId);
 }
 
 /// Link-layer connection parameters reported by Android [onConnectionUpdated].
@@ -441,12 +456,17 @@ abstract class BleShieldNativePlatformChannel {
 
   void disconnect(String deviceId);
 
+  /// The trailing instance ids of the GATT calls pick one attribute among
+  /// those sharing a UUID (see [BleShieldNativeService]); `null` resolves by
+  /// UUID. An id the device does not have fails with `characteristicNotFound`.
   @asyncCallback
   void setNotifiable(
     String deviceId,
     String service,
     String characteristic,
     BleInputProperty bleInputProperty,
+    int? serviceInstanceId,
+    int? characteristicInstanceId,
   );
 
   @asyncCallback
@@ -457,7 +477,13 @@ abstract class BleShieldNativePlatformChannel {
   );
 
   @asyncCallback
-  Uint8List readValue(String deviceId, String service, String characteristic);
+  Uint8List readValue(
+    String deviceId,
+    String service,
+    String characteristic,
+    int? serviceInstanceId,
+    int? characteristicInstanceId,
+  );
 
   @asyncCallback
   Uint8List readDescriptorValue(
@@ -465,6 +491,9 @@ abstract class BleShieldNativePlatformChannel {
     String service,
     String characteristic,
     String descriptor,
+    int? serviceInstanceId,
+    int? characteristicInstanceId,
+    int? descriptorInstanceId,
   );
 
   @asyncCallback
@@ -477,6 +506,8 @@ abstract class BleShieldNativePlatformChannel {
     String characteristic,
     Uint8List value,
     BleOutputProperty bleOutputProperty,
+    int? serviceInstanceId,
+    int? characteristicInstanceId,
   );
 
   @asyncCallback
@@ -486,6 +517,9 @@ abstract class BleShieldNativePlatformChannel {
     String characteristic,
     String descriptor,
     Uint8List value,
+    int? serviceInstanceId,
+    int? characteristicInstanceId,
+    int? descriptorInstanceId,
   );
 
   @asyncCallback
@@ -539,12 +573,18 @@ abstract class BleShieldNativeCallbackChannel {
   @asyncCallback
   void onScanFailed(int errorCode);
 
+  /// [serviceId], [serviceInstanceId] and [characteristicInstanceId] say
+  /// which attribute sent the value when several share [characteristicId];
+  /// `null` where the platform has no instance ids (Windows).
   @asyncCallback
   void onValueChanged(
     String deviceId,
     String characteristicId,
     Uint8List value,
     int? timestamp,
+    String? serviceId,
+    int? serviceInstanceId,
+    int? characteristicInstanceId,
   );
 
   /// [errorCode] classifies a failed connection or an unexpected disconnect

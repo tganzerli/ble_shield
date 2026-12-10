@@ -127,6 +127,12 @@ enum ShieldOperation {
 
   /// `ShieldDevice.pair`.
   pair,
+
+  /// `ShieldDevice.requestMtu`.
+  mtu,
+
+  /// `ShieldDevice.readRssi`.
+  rssi,
   other,
 }
 
@@ -137,7 +143,9 @@ ShieldErrorCode _fallbackFor(ShieldOperation op) => switch (op) {
       ShieldOperation.discover ||
       ShieldOperation.read ||
       ShieldOperation.write ||
-      ShieldOperation.notify =>
+      ShieldOperation.notify ||
+      ShieldOperation.mtu ||
+      ShieldOperation.rssi =>
         ShieldErrorCode.gattFailed,
       _ => ShieldErrorCode.unknown,
     };

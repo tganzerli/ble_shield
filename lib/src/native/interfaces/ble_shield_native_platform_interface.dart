@@ -185,6 +185,84 @@ abstract class BleShieldNativePlatform {
   /// and does not need it. Defaults to false.
   bool get supportsEnableBluetooth => false;
 
+  /// Whether this platform reports `instanceId` in [discoverServices] and
+  /// honours the instance ids of a [BleAttributeRef] in the `…Of` methods, so
+  /// attributes that share a UUID can be told apart. Defaults to false: the
+  /// `…Of` methods then fall back to the UUID methods, and ble_shield refuses
+  /// an operation on a UUID the device repeats instead of hitting the first.
+  bool get supportsAttributeInstanceIds => false;
+
+  /// [readValue] for the attribute [ref] names. The default ignores the
+  /// instance ids; a platform that has them overrides this.
+  Future<Uint8List> readValueOf(
+    String deviceId,
+    BleAttributeRef ref, {
+    Duration? timeout,
+  }) =>
+      readValue(deviceId, ref.service, ref.characteristic, timeout: timeout);
+
+  /// [writeValue] for the attribute [ref] names. See [readValueOf].
+  Future<void> writeValueOf(
+    String deviceId,
+    BleAttributeRef ref,
+    Uint8List value,
+    BleOutputProperty bleOutputProperty,
+  ) =>
+      writeValue(
+        deviceId,
+        ref.service,
+        ref.characteristic,
+        value,
+        bleOutputProperty,
+      );
+
+  /// [setNotifiable] for the attribute [ref] names. See [readValueOf].
+  Future<void> setNotifiableOf(
+    String deviceId,
+    BleAttributeRef ref,
+    BleInputProperty bleInputProperty,
+  ) =>
+      setNotifiable(
+        deviceId,
+        ref.service,
+        ref.characteristic,
+        bleInputProperty,
+      );
+
+  /// [readDescriptorValue] for the descriptor [ref] names; [ref] must set
+  /// `descriptor`. See [readValueOf].
+  Future<Uint8List> readDescriptorValueOf(
+    String deviceId,
+    BleAttributeRef ref, {
+    Duration? timeout,
+  }) =>
+      readDescriptorValue(
+        deviceId,
+        ref.service,
+        ref.characteristic,
+        _descriptorOf(ref),
+        timeout: timeout,
+      );
+
+  /// [writeDescriptorValue] for the descriptor [ref] names; [ref] must set
+  /// `descriptor`. See [readValueOf].
+  Future<void> writeDescriptorValueOf(
+    String deviceId,
+    BleAttributeRef ref,
+    Uint8List value,
+  ) =>
+      writeDescriptorValue(
+        deviceId,
+        ref.service,
+        ref.characteristic,
+        _descriptorOf(ref),
+        value,
+      );
+
+  static String _descriptorOf(BleAttributeRef ref) =>
+      ref.descriptor ??
+      (throw ArgumentError.value(ref, 'ref', 'names no descriptor'));
+
   /// Streams
   Stream<BleDevice> get scanStream => _scanStreamController.stream;
 
@@ -217,6 +295,11 @@ abstract class BleShieldNativePlatform {
       (e) => e.deviceId == target,
     );
   }
+
+  /// Every characteristic value, with the identity the platform reported
+  /// (see [updateAttributeValue]).
+  Stream<BleCharacteristicValue> get characteristicValues =>
+      _valueStreamController.stream;
 
   Stream<Uint8List> characteristicValueStream(
     String deviceId,
@@ -300,22 +383,37 @@ abstract class BleShieldNativePlatform {
     String characteristicId,
     Uint8List value,
     int? timestamp,
-  ) {
-    deviceId = _deviceId(deviceId).canonical;
-    characteristicId = BleUuidParser.string(characteristicId);
+  ) =>
+      updateAttributeValue(BleCharacteristicValue(
+        deviceId: deviceId,
+        characteristicId: characteristicId,
+        value: value,
+        timestamp: timestamp,
+      ));
+
+  /// Pushes a characteristic value, with the service and instance ids of the
+  /// attribute that sent it when the platform has them, so values of
+  /// attributes that share a UUID are told apart. Ids and UUIDs are
+  /// normalized here.
+  void updateAttributeValue(BleCharacteristicValue value) {
+    final serviceId = value.serviceId;
     // StandardMessageCodec decodes typed data as a view into the complete
     // platform-message buffer. Normalize that view before exposing it so
     // consumers which pass `value.buffer` to another binary API cannot
     // accidentally include Pigeon envelope bytes.
-    final normalizedValue = value.offsetInBytes == 0 &&
-            value.lengthInBytes == value.buffer.lengthInBytes
-        ? value
-        : Uint8List.fromList(value);
+    final bytes = value.value;
+    final normalizedValue = bytes.offsetInBytes == 0 &&
+            bytes.lengthInBytes == bytes.buffer.lengthInBytes
+        ? bytes
+        : Uint8List.fromList(bytes);
     final update = BleCharacteristicValue(
-      deviceId: deviceId,
-      characteristicId: characteristicId,
+      deviceId: _deviceId(value.deviceId).canonical,
+      characteristicId: BleUuidParser.string(value.characteristicId),
       value: normalizedValue,
-      timestamp: timestamp,
+      timestamp: value.timestamp,
+      serviceId: serviceId == null ? null : BleUuidParser.string(serviceId),
+      serviceInstanceId: value.serviceInstanceId,
+      characteristicInstanceId: value.characteristicInstanceId,
     );
     _valueStreamController.add(update);
     try {

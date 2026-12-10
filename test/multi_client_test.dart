@@ -127,6 +127,37 @@ void main() {
       expect(idsOf(bResults.last), {y});
     });
 
+    test('when the unfiltered client stops, the scan restarts with the filter',
+        () async {
+      final shield = build();
+      final a = shield.client('a');
+      final b = shield.client('b');
+      await a.startScan(withServices: [hr]);
+      await b.startScan();
+      expect(nativeServices(), isEmpty);
+      final starts = fake.startScanCount;
+
+      await b.stopScan();
+      await settle();
+      expect(fake.startScanCount, starts + 1);
+      expect(nativeServices(), {hr});
+      expect(a.isScanningNow, isTrue);
+    });
+
+    test('an unfiltered union that stays unfiltered does not restart',
+        () async {
+      final shield = build();
+      final a = shield.client('a');
+      final b = shield.client('b');
+      await a.startScan();
+      await b.startScan();
+      final starts = fake.startScanCount;
+      await b.stopScan();
+      await settle();
+      expect(fake.startScanCount, starts);
+      expect(nativeServices(), isEmpty);
+    });
+
     test('the last client to stop stops the native scanner', () async {
       final shield = build();
       final a = shield.client('a');
@@ -403,6 +434,27 @@ void main() {
       expect(bStarted, isTrue);
       expect(fake.nativeScanning, isTrue);
       expect(nativeServices(), {hr, uuid(9)});
+    });
+
+    fakeTest('the restart back to a filter waits for the budget', () async {
+      final shield = build();
+      final a = shield.client('a');
+      final b = shield.client('b');
+      await a.startScan(withServices: [hr]);
+      for (var i = 1; i <= 3; i++) {
+        await b.startScan(withServices: [uuid(i)]);
+        await b.stopScan();
+      }
+      await b.startScan();
+      expect(fake.startScanCount, 5);
+      expect(nativeServices(), isEmpty);
+
+      await b.stopScan();
+      await wait(1000);
+      expect(fake.startScanCount, 5);
+      await wait(40000);
+      expect(fake.startScanCount, 6);
+      expect(nativeServices(), {hr});
     });
 
     fakeTest('iOS has no budget', () async {
@@ -1138,6 +1190,39 @@ void main() {
       expect(a.isGattPaused, isFalse);
       await held;
       expect(discovers(), ['discover:$y', 'discover:$x']);
+    });
+
+    test("a paused client's device holds descriptor, MTU and RSSI calls",
+        () async {
+      fake.services[x] = [
+        service('FFF0', [
+          characteristic('FFF1', [CharacteristicProperty.read],
+              descriptors: ['2901']),
+        ]),
+      ];
+      final shield = build();
+      final a = shield.client('a');
+      final dev = await a.connect(x);
+      final descriptor = (await dev.discoverServices(withDescriptors: true))
+          .single
+          .characteristics
+          .single
+          .descriptors
+          .single;
+      await a.pauseGatt();
+      final held = Future.wait([
+        dev.requestMtu(100),
+        dev.readRssi(),
+        descriptor.read(),
+      ]);
+      await settle();
+      bool sent(String prefix) => fake.calls.any((c) => c.startsWith(prefix));
+      expect(sent('mtu:'), isFalse);
+      expect(sent('rssi:'), isFalse);
+      expect(sent('readDescriptor:'), isFalse);
+      await a.resumeGatt();
+      await held;
+      expect(sent('mtu:') && sent('rssi:') && sent('readDescriptor:'), isTrue);
     });
 
     fakeTest('an operation already waiting is held; the one running finishes',

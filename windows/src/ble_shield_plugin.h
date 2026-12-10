@@ -569,24 +569,37 @@ private:
       const std::string &device_id, const std::string &service,
       const std::string &characteristic,
       const BleInputProperty &ble_input_property,
+      const int64_t *service_instance_id,
+      const int64_t *characteristic_instance_id,
       std::function<void(std::optional<FlutterError> reply)> result) override;
+  // The instance ids of the GATT calls are accepted and ignored: Windows
+  // resolves by UUID, and Dart reports no instance-id support here, so it
+  // sends none.
   void ReadValue(
       const std::string &device_id, const std::string &service,
-      const std::string &characteristic,
+      const std::string &characteristic, const int64_t *service_instance_id,
+      const int64_t *characteristic_instance_id,
       std::function<void(ErrorOr<std::vector<uint8_t>> reply)> result) override;
   void ReadDescriptorValue(
       const std::string &device_id, const std::string &service,
       const std::string &characteristic, const std::string &descriptor,
+      const int64_t *service_instance_id,
+      const int64_t *characteristic_instance_id,
+      const int64_t *descriptor_instance_id,
       std::function<void(ErrorOr<std::vector<uint8_t>> reply)> result) override;
   void WriteValue(
       const std::string &device_id, const std::string &service,
       const std::string &characteristic, const std::vector<uint8_t> &value,
       const BleOutputProperty &ble_output_property,
+      const int64_t *service_instance_id,
+      const int64_t *characteristic_instance_id,
       std::function<void(std::optional<FlutterError> reply)> result) override;
   void WriteDescriptorValue(
       const std::string &device_id, const std::string &service,
       const std::string &characteristic, const std::string &descriptor,
-      const std::vector<uint8_t> &value,
+      const std::vector<uint8_t> &value, const int64_t *service_instance_id,
+      const int64_t *characteristic_instance_id,
+      const int64_t *descriptor_instance_id,
       std::function<void(std::optional<FlutterError> reply)> result) override;
   void RequestMtu(const std::string &device_id, int64_t expected_mtu,
                   std::function<void(ErrorOr<int64_t> reply)> result) override;

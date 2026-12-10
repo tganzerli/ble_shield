@@ -118,4 +118,47 @@ void main() {
         throwsA(
             isA<ShieldError>().having((e) => e.platform, 'platform', 'linux')));
   });
+
+  // 3.15: the instance-id surface is public and optional.
+  test('an instance-aware platform builds from the public library', () async {
+    final platform = _InstancePlatform();
+    const ref = BleAttributeRef(
+      service: 'a4d00001-0000-4000-8000-00000000a400',
+      serviceInstanceId: 1,
+      characteristic: 'a4d00002-0000-4000-8000-00000000a400',
+      characteristicInstanceId: 2,
+    );
+    expect(platform.supportsAttributeInstanceIds, isTrue);
+    expect(await platform.readValueOf('AA:00:00:00:00:01', ref), [1, 2]);
+
+    final values = <BleCharacteristicValue>[];
+    final sub = platform.characteristicValues.listen(values.add);
+    platform.updateAttributeValue(BleCharacteristicValue(
+      deviceId: 'AA:00:00:00:00:01',
+      characteristicId: ref.characteristic,
+      value: Uint8List(0),
+      serviceId: ref.service,
+      serviceInstanceId: 1,
+      characteristicInstanceId: 2,
+    ));
+    await Future<void>.delayed(Duration.zero);
+    expect(values.single.characteristicInstanceId, 2);
+    expect(values.single.deviceId, 'aa:00:00:00:00:01');
+    await sub.cancel();
+
+    final service = BleService(ref.service, const [], instanceId: 1);
+    expect(service.instanceId, 1);
+    expect(BleDescriptor('2901', instanceId: 0).instanceId, 0);
+  });
+}
+
+class _InstancePlatform extends _MinimalPlatform {
+  @override
+  bool get supportsAttributeInstanceIds => true;
+
+  @override
+  Future<Uint8List> readValueOf(String deviceId, BleAttributeRef ref,
+          {Duration? timeout}) async =>
+      Uint8List.fromList(
+          [ref.serviceInstanceId!, ref.characteristicInstanceId!]);
 }

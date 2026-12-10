@@ -724,9 +724,11 @@ BleShieldNativeService::BleShieldNativeService(const std::string& uuid)
 
 BleShieldNativeService::BleShieldNativeService(
   const std::string& uuid,
-  const EncodableList* characteristics)
+  const EncodableList* characteristics,
+  const int64_t* instance_id)
  : uuid_(uuid),
-    characteristics_(characteristics ? std::optional<EncodableList>(*characteristics) : std::nullopt) {}
+    characteristics_(characteristics ? std::optional<EncodableList>(*characteristics) : std::nullopt),
+    instance_id_(instance_id ? std::optional<int64_t>(*instance_id) : std::nullopt) {}
 
 const std::string& BleShieldNativeService::uuid() const {
   return uuid_;
@@ -750,11 +752,25 @@ void BleShieldNativeService::set_characteristics(const EncodableList& value_arg)
 }
 
 
+const int64_t* BleShieldNativeService::instance_id() const {
+  return instance_id_ ? &(*instance_id_) : nullptr;
+}
+
+void BleShieldNativeService::set_instance_id(const int64_t* value_arg) {
+  instance_id_ = value_arg ? std::optional<int64_t>(*value_arg) : std::nullopt;
+}
+
+void BleShieldNativeService::set_instance_id(int64_t value_arg) {
+  instance_id_ = value_arg;
+}
+
+
 EncodableList BleShieldNativeService::ToEncodableList() const {
   EncodableList list;
-  list.reserve(2);
+  list.reserve(3);
   list.push_back(EncodableValue(uuid_));
   list.push_back(characteristics_ ? EncodableValue(*characteristics_) : EncodableValue());
+  list.push_back(instance_id_ ? EncodableValue(*instance_id_) : EncodableValue());
   return list;
 }
 
@@ -765,11 +781,15 @@ BleShieldNativeService BleShieldNativeService::FromEncodableList(const Encodable
   if (!encodable_characteristics.IsNull()) {
     decoded.set_characteristics(std::get<EncodableList>(encodable_characteristics));
   }
+  auto& encodable_instance_id = list[2];
+  if (!encodable_instance_id.IsNull()) {
+    decoded.set_instance_id(std::get<int64_t>(encodable_instance_id));
+  }
   return decoded;
 }
 
 bool BleShieldNativeService::operator==(const BleShieldNativeService& other) const {
-  return PigeonInternalDeepEquals(uuid_, other.uuid_) && PigeonInternalDeepEquals(characteristics_, other.characteristics_);
+  return PigeonInternalDeepEquals(uuid_, other.uuid_) && PigeonInternalDeepEquals(characteristics_, other.characteristics_) && PigeonInternalDeepEquals(instance_id_, other.instance_id_);
 }
 
 bool BleShieldNativeService::operator!=(const BleShieldNativeService& other) const {
@@ -780,6 +800,7 @@ size_t BleShieldNativeService::Hash() const {
   size_t result = 1;
   result = result * 31 + PigeonInternalDeepHash(uuid_);
   result = result * 31 + PigeonInternalDeepHash(characteristics_);
+  result = result * 31 + PigeonInternalDeepHash(instance_id_);
   return result;
 }
 
@@ -792,6 +813,13 @@ std::ostream& operator<<(
   os << ", characteristics: ";
   if (obj.characteristics_) {
     os << PigeonInternalToString(*obj.characteristics_);
+  }
+  else {
+    os << "null";
+  }
+  os << ", instance_id: ";
+  if (obj.instance_id_) {
+    os << PigeonInternalToString(*obj.instance_id_);
   }
   else {
     os << "null";
@@ -813,6 +841,16 @@ BleShieldNativeCharacteristic::BleShieldNativeCharacteristic(
  : uuid_(uuid),
     properties_(properties),
     descriptors_(descriptors) {}
+
+BleShieldNativeCharacteristic::BleShieldNativeCharacteristic(
+  const std::string& uuid,
+  const EncodableList& properties,
+  const EncodableList& descriptors,
+  const int64_t* instance_id)
+ : uuid_(uuid),
+    properties_(properties),
+    descriptors_(descriptors),
+    instance_id_(instance_id ? std::optional<int64_t>(*instance_id) : std::nullopt) {}
 
 const std::string& BleShieldNativeCharacteristic::uuid() const {
   return uuid_;
@@ -841,12 +879,26 @@ void BleShieldNativeCharacteristic::set_descriptors(const EncodableList& value_a
 }
 
 
+const int64_t* BleShieldNativeCharacteristic::instance_id() const {
+  return instance_id_ ? &(*instance_id_) : nullptr;
+}
+
+void BleShieldNativeCharacteristic::set_instance_id(const int64_t* value_arg) {
+  instance_id_ = value_arg ? std::optional<int64_t>(*value_arg) : std::nullopt;
+}
+
+void BleShieldNativeCharacteristic::set_instance_id(int64_t value_arg) {
+  instance_id_ = value_arg;
+}
+
+
 EncodableList BleShieldNativeCharacteristic::ToEncodableList() const {
   EncodableList list;
-  list.reserve(3);
+  list.reserve(4);
   list.push_back(EncodableValue(uuid_));
   list.push_back(EncodableValue(properties_));
   list.push_back(EncodableValue(descriptors_));
+  list.push_back(instance_id_ ? EncodableValue(*instance_id_) : EncodableValue());
   return list;
 }
 
@@ -855,11 +907,15 @@ BleShieldNativeCharacteristic BleShieldNativeCharacteristic::FromEncodableList(c
     std::get<std::string>(list[0]),
     std::get<EncodableList>(list[1]),
     std::get<EncodableList>(list[2]));
+  auto& encodable_instance_id = list[3];
+  if (!encodable_instance_id.IsNull()) {
+    decoded.set_instance_id(std::get<int64_t>(encodable_instance_id));
+  }
   return decoded;
 }
 
 bool BleShieldNativeCharacteristic::operator==(const BleShieldNativeCharacteristic& other) const {
-  return PigeonInternalDeepEquals(uuid_, other.uuid_) && PigeonInternalDeepEquals(properties_, other.properties_) && PigeonInternalDeepEquals(descriptors_, other.descriptors_);
+  return PigeonInternalDeepEquals(uuid_, other.uuid_) && PigeonInternalDeepEquals(properties_, other.properties_) && PigeonInternalDeepEquals(descriptors_, other.descriptors_) && PigeonInternalDeepEquals(instance_id_, other.instance_id_);
 }
 
 bool BleShieldNativeCharacteristic::operator!=(const BleShieldNativeCharacteristic& other) const {
@@ -871,6 +927,7 @@ size_t BleShieldNativeCharacteristic::Hash() const {
   result = result * 31 + PigeonInternalDeepHash(uuid_);
   result = result * 31 + PigeonInternalDeepHash(properties_);
   result = result * 31 + PigeonInternalDeepHash(descriptors_);
+  result = result * 31 + PigeonInternalDeepHash(instance_id_);
   return result;
 }
 
@@ -884,6 +941,13 @@ std::ostream& operator<<(
   os << PigeonInternalToString(obj.properties_);
   os << ", descriptors: ";
   os << PigeonInternalToString(obj.descriptors_);
+  os << ", instance_id: ";
+  if (obj.instance_id_) {
+    os << PigeonInternalToString(*obj.instance_id_);
+  }
+  else {
+    os << "null";
+  }
   os << ")";
   return os;
 }
@@ -897,6 +961,12 @@ size_t PigeonInternalDeepHash(const BleShieldNativeCharacteristic& v) {
 BleShieldNativeDescriptor::BleShieldNativeDescriptor(const std::string& uuid)
  : uuid_(uuid) {}
 
+BleShieldNativeDescriptor::BleShieldNativeDescriptor(
+  const std::string& uuid,
+  const int64_t* instance_id)
+ : uuid_(uuid),
+    instance_id_(instance_id ? std::optional<int64_t>(*instance_id) : std::nullopt) {}
+
 const std::string& BleShieldNativeDescriptor::uuid() const {
   return uuid_;
 }
@@ -906,21 +976,39 @@ void BleShieldNativeDescriptor::set_uuid(std::string_view value_arg) {
 }
 
 
+const int64_t* BleShieldNativeDescriptor::instance_id() const {
+  return instance_id_ ? &(*instance_id_) : nullptr;
+}
+
+void BleShieldNativeDescriptor::set_instance_id(const int64_t* value_arg) {
+  instance_id_ = value_arg ? std::optional<int64_t>(*value_arg) : std::nullopt;
+}
+
+void BleShieldNativeDescriptor::set_instance_id(int64_t value_arg) {
+  instance_id_ = value_arg;
+}
+
+
 EncodableList BleShieldNativeDescriptor::ToEncodableList() const {
   EncodableList list;
-  list.reserve(1);
+  list.reserve(2);
   list.push_back(EncodableValue(uuid_));
+  list.push_back(instance_id_ ? EncodableValue(*instance_id_) : EncodableValue());
   return list;
 }
 
 BleShieldNativeDescriptor BleShieldNativeDescriptor::FromEncodableList(const EncodableList& list) {
   BleShieldNativeDescriptor decoded(
     std::get<std::string>(list[0]));
+  auto& encodable_instance_id = list[1];
+  if (!encodable_instance_id.IsNull()) {
+    decoded.set_instance_id(std::get<int64_t>(encodable_instance_id));
+  }
   return decoded;
 }
 
 bool BleShieldNativeDescriptor::operator==(const BleShieldNativeDescriptor& other) const {
-  return PigeonInternalDeepEquals(uuid_, other.uuid_);
+  return PigeonInternalDeepEquals(uuid_, other.uuid_) && PigeonInternalDeepEquals(instance_id_, other.instance_id_);
 }
 
 bool BleShieldNativeDescriptor::operator!=(const BleShieldNativeDescriptor& other) const {
@@ -930,6 +1018,7 @@ bool BleShieldNativeDescriptor::operator!=(const BleShieldNativeDescriptor& othe
 size_t BleShieldNativeDescriptor::Hash() const {
   size_t result = 1;
   result = result * 31 + PigeonInternalDeepHash(uuid_);
+  result = result * 31 + PigeonInternalDeepHash(instance_id_);
   return result;
 }
 
@@ -939,6 +1028,13 @@ std::ostream& operator<<(
   os << "BleShieldNativeDescriptor(";
   os << "uuid: ";
   os << PigeonInternalToString(obj.uuid_);
+  os << ", instance_id: ";
+  if (obj.instance_id_) {
+    os << PigeonInternalToString(*obj.instance_id_);
+  }
+  else {
+    os << "null";
+  }
   os << ")";
   return os;
 }
@@ -3107,7 +3203,11 @@ void BleShieldNativePlatformChannel::SetUp(
             return;
           }
           const auto& ble_input_property_arg = std::any_cast<const BleInputProperty&>(std::get<CustomEncodableValue>(encodable_ble_input_property_arg));
-          api->SetNotifiable(device_id_arg, service_arg, characteristic_arg, ble_input_property_arg, [reply](std::optional<FlutterError>&& output) {
+          const auto& encodable_service_instance_id_arg = args.at(4);
+          const auto* service_instance_id_arg = std::get_if<int64_t>(&encodable_service_instance_id_arg);
+          const auto& encodable_characteristic_instance_id_arg = args.at(5);
+          const auto* characteristic_instance_id_arg = std::get_if<int64_t>(&encodable_characteristic_instance_id_arg);
+          api->SetNotifiable(device_id_arg, service_arg, characteristic_arg, ble_input_property_arg, service_instance_id_arg, characteristic_instance_id_arg, [reply](std::optional<FlutterError>&& output) {
             if (output.has_value()) {
               reply(WrapError(output.value()));
               return;
@@ -3185,7 +3285,11 @@ void BleShieldNativePlatformChannel::SetUp(
             return;
           }
           const auto& characteristic_arg = std::get<std::string>(encodable_characteristic_arg);
-          api->ReadValue(device_id_arg, service_arg, characteristic_arg, [reply](ErrorOr<std::vector<uint8_t>>&& output) {
+          const auto& encodable_service_instance_id_arg = args.at(3);
+          const auto* service_instance_id_arg = std::get_if<int64_t>(&encodable_service_instance_id_arg);
+          const auto& encodable_characteristic_instance_id_arg = args.at(4);
+          const auto* characteristic_instance_id_arg = std::get_if<int64_t>(&encodable_characteristic_instance_id_arg);
+          api->ReadValue(device_id_arg, service_arg, characteristic_arg, service_instance_id_arg, characteristic_instance_id_arg, [reply](ErrorOr<std::vector<uint8_t>>&& output) {
             if (output.has_error()) {
               reply(WrapError(output.error()));
               return;
@@ -3232,7 +3336,13 @@ void BleShieldNativePlatformChannel::SetUp(
             return;
           }
           const auto& descriptor_arg = std::get<std::string>(encodable_descriptor_arg);
-          api->ReadDescriptorValue(device_id_arg, service_arg, characteristic_arg, descriptor_arg, [reply](ErrorOr<std::vector<uint8_t>>&& output) {
+          const auto& encodable_service_instance_id_arg = args.at(4);
+          const auto* service_instance_id_arg = std::get_if<int64_t>(&encodable_service_instance_id_arg);
+          const auto& encodable_characteristic_instance_id_arg = args.at(5);
+          const auto* characteristic_instance_id_arg = std::get_if<int64_t>(&encodable_characteristic_instance_id_arg);
+          const auto& encodable_descriptor_instance_id_arg = args.at(6);
+          const auto* descriptor_instance_id_arg = std::get_if<int64_t>(&encodable_descriptor_instance_id_arg);
+          api->ReadDescriptorValue(device_id_arg, service_arg, characteristic_arg, descriptor_arg, service_instance_id_arg, characteristic_instance_id_arg, descriptor_instance_id_arg, [reply](ErrorOr<std::vector<uint8_t>>&& output) {
             if (output.has_error()) {
               reply(WrapError(output.error()));
               return;
@@ -3320,7 +3430,11 @@ void BleShieldNativePlatformChannel::SetUp(
             return;
           }
           const auto& ble_output_property_arg = std::any_cast<const BleOutputProperty&>(std::get<CustomEncodableValue>(encodable_ble_output_property_arg));
-          api->WriteValue(device_id_arg, service_arg, characteristic_arg, value_arg, ble_output_property_arg, [reply](std::optional<FlutterError>&& output) {
+          const auto& encodable_service_instance_id_arg = args.at(5);
+          const auto* service_instance_id_arg = std::get_if<int64_t>(&encodable_service_instance_id_arg);
+          const auto& encodable_characteristic_instance_id_arg = args.at(6);
+          const auto* characteristic_instance_id_arg = std::get_if<int64_t>(&encodable_characteristic_instance_id_arg);
+          api->WriteValue(device_id_arg, service_arg, characteristic_arg, value_arg, ble_output_property_arg, service_instance_id_arg, characteristic_instance_id_arg, [reply](std::optional<FlutterError>&& output) {
             if (output.has_value()) {
               reply(WrapError(output.value()));
               return;
@@ -3373,7 +3487,13 @@ void BleShieldNativePlatformChannel::SetUp(
             return;
           }
           const auto& value_arg = std::get<std::vector<uint8_t>>(encodable_value_arg);
-          api->WriteDescriptorValue(device_id_arg, service_arg, characteristic_arg, descriptor_arg, value_arg, [reply](std::optional<FlutterError>&& output) {
+          const auto& encodable_service_instance_id_arg = args.at(5);
+          const auto* service_instance_id_arg = std::get_if<int64_t>(&encodable_service_instance_id_arg);
+          const auto& encodable_characteristic_instance_id_arg = args.at(6);
+          const auto* characteristic_instance_id_arg = std::get_if<int64_t>(&encodable_characteristic_instance_id_arg);
+          const auto& encodable_descriptor_instance_id_arg = args.at(7);
+          const auto* descriptor_instance_id_arg = std::get_if<int64_t>(&encodable_descriptor_instance_id_arg);
+          api->WriteDescriptorValue(device_id_arg, service_arg, characteristic_arg, descriptor_arg, value_arg, service_instance_id_arg, characteristic_instance_id_arg, descriptor_instance_id_arg, [reply](std::optional<FlutterError>&& output) {
             if (output.has_value()) {
               reply(WrapError(output.value()));
               return;
@@ -3768,6 +3888,9 @@ void BleShieldNativeCallbackChannel::OnValueChanged(
   const std::string& characteristic_id_arg,
   const std::vector<uint8_t>& value_arg,
   const int64_t* timestamp_arg,
+  const std::string* service_id_arg,
+  const int64_t* service_instance_id_arg,
+  const int64_t* characteristic_instance_id_arg,
   std::function<void(void)>&& on_success,
   std::function<void(const FlutterError&)>&& on_error) {
   const std::string channel_name = "dev.flutter.pigeon.ble_shield.BleShieldNativeCallbackChannel.onValueChanged" + message_channel_suffix_;
@@ -3777,6 +3900,9 @@ void BleShieldNativeCallbackChannel::OnValueChanged(
     EncodableValue(characteristic_id_arg),
     EncodableValue(value_arg),
     timestamp_arg ? EncodableValue(*timestamp_arg) : EncodableValue(),
+    service_id_arg ? EncodableValue(*service_id_arg) : EncodableValue(),
+    service_instance_id_arg ? EncodableValue(*service_instance_id_arg) : EncodableValue(),
+    characteristic_instance_id_arg ? EncodableValue(*characteristic_instance_id_arg) : EncodableValue(),
   });
   channel.Send(encoded_api_arguments, [channel_name, on_success = std::move(on_success), on_error = std::move(on_error)](const uint8_t* reply, size_t reply_size) {
     std::unique_ptr<EncodableValue> response = GetCodec().DecodeMessage(reply, reply_size);

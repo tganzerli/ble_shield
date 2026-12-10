@@ -275,7 +275,26 @@ class FakeBlePlatform extends BleShieldPlatform {
     bool withDescriptors, {
     DiscoverServicesPlatformConfig? platformConfig,
   }) =>
-      _gatt('discover:$deviceId', () => services[deviceId.toLowerCase()] ?? []);
+      _gatt('discover:$deviceId', () {
+        discoverModes.add(withDescriptors);
+        final found = services[deviceId.toLowerCase()] ?? [];
+        // Like the native side, descriptors come back only when asked for.
+        if (withDescriptors) return found;
+        return [
+          for (final s in found)
+            BleService(
+                s.uuid,
+                [
+                  for (final c in s.characteristics)
+                    BleCharacteristic(c.uuid, c.properties, const [],
+                        instanceId: c.instanceId),
+                ],
+                instanceId: s.instanceId),
+        ];
+      });
+
+  /// `withDescriptors` of every discovery, in order.
+  final List<bool> discoverModes = [];
 
   final Map<String, Uint8List> readValues = {};
   final List<(String, String, List<int>, BleOutputProperty)> writes = [];
@@ -319,7 +338,9 @@ class FakeBlePlatform extends BleShieldPlatform {
       updateCharacteristicValue(
           id, characteristic, Uint8List.fromList(value), null);
 
-  // ---- unused by ble_shield ----
+  final Map<String, Uint8List> descriptorValues = {};
+  final List<(String, String, String, List<int>)> descriptorWrites = [];
+
   @override
   Future<Uint8List> readDescriptorValue(
     String deviceId,
@@ -328,7 +349,8 @@ class FakeBlePlatform extends BleShieldPlatform {
     String descriptor, {
     Duration? timeout,
   }) =>
-      throw UnimplementedError();
+      _gatt('readDescriptor:$deviceId:$characteristic:$descriptor',
+          () => descriptorValues[descriptor] ?? Uint8List(0));
 
   @override
   Future<void> writeDescriptorValue(
@@ -338,14 +360,24 @@ class FakeBlePlatform extends BleShieldPlatform {
     String descriptor,
     Uint8List value,
   ) =>
-      throw UnimplementedError();
+      _gatt('writeDescriptor:$deviceId:$characteristic:$descriptor', () {
+        descriptorWrites
+            .add((deviceId, characteristic, descriptor, value.toList()));
+      });
+
+  /// The MTU [requestMtu] answers; `null` answers the requested one.
+  int? mtuResult;
+  int rssiResult = -50;
 
   @override
-  Future<int> requestMtu(String deviceId, int expectedMtu) async => expectedMtu;
+  Future<int> requestMtu(String deviceId, int expectedMtu) =>
+      _gatt('mtu:$deviceId:$expectedMtu', () => mtuResult ?? expectedMtu);
 
   @override
-  Future<int> readRssi(String deviceId) async => -50;
+  Future<int> readRssi(String deviceId) =>
+      _gatt('rssi:$deviceId', () => rssiResult);
 
+  // ---- unused by ble_shield ----
   @override
   Future<void> requestConnectionPriority(
     String deviceId,
@@ -393,6 +425,8 @@ BleService service(String uuid, List<BleCharacteristic> characteristics) =>
 
 BleCharacteristic characteristic(
   String uuid,
-  List<CharacteristicProperty> properties,
-) =>
-    BleCharacteristic(uuid, properties, const []);
+  List<CharacteristicProperty> properties, {
+  List<String> descriptors = const [],
+}) =>
+    BleCharacteristic(
+        uuid, properties, [for (final d in descriptors) BleDescriptor(d)]);

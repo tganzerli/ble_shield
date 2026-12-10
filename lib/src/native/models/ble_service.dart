@@ -5,12 +5,18 @@ class BleService {
   String uuid;
   List<BleCharacteristic> characteristics;
 
-  BleService(String uuid, this.characteristics)
+  /// Tells this service apart from others with the same [uuid], within the
+  /// connection whose discovery reported it. `null` where the platform has no
+  /// instance ids. See [BleAttributeRef].
+  int? instanceId;
+
+  BleService(String uuid, this.characteristics, {this.instanceId})
       : uuid = BleUuidParser.string(uuid);
 
   @override
   String toString() {
-    return 'BleService{uuid: $uuid, characteristics: $characteristics}';
+    return 'BleService{uuid: $uuid, instanceId: $instanceId, '
+        'characteristics: $characteristics}';
   }
 }
 
@@ -20,8 +26,17 @@ class BleCharacteristic {
   List<BleDescriptor> descriptors;
   BleCharOperationMetadata? metaData;
 
-  BleCharacteristic(String uuid, this.properties, this.descriptors)
-      : uuid = BleUuidParser.string(uuid);
+  /// Tells this characteristic apart from others with the same [uuid] in its
+  /// service, within the connection whose discovery reported it. `null` where
+  /// the platform has no instance ids. See [BleAttributeRef].
+  int? instanceId;
+
+  BleCharacteristic(
+    String uuid,
+    this.properties,
+    this.descriptors, {
+    this.instanceId,
+  }) : uuid = BleUuidParser.string(uuid);
 
   BleCharacteristic.withMetaData({
     required String deviceId,
@@ -29,6 +44,7 @@ class BleCharacteristic {
     required String uuid,
     required this.properties,
     required this.descriptors,
+    this.instanceId,
   }) : uuid = BleUuidParser.string(uuid) {
     metaData = BleCharOperationMetadata(
       deviceId: deviceId,
@@ -64,7 +80,8 @@ class BleCharacteristic {
 
   @override
   String toString() {
-    return 'BleCharacteristic{uuid: $uuid, properties: $properties}';
+    return 'BleCharacteristic{uuid: $uuid, instanceId: $instanceId, '
+        'properties: $properties}';
   }
 
   @override
@@ -83,7 +100,14 @@ class BleCharacteristic {
 
 class BleDescriptor {
   String uuid;
-  BleDescriptor(String uuid) : uuid = BleUuidParser.string(uuid);
+
+  /// Tells this descriptor apart from others with the same [uuid] in its
+  /// characteristic, within the connection whose discovery reported it.
+  /// `null` where the platform has no instance ids. See [BleAttributeRef].
+  int? instanceId;
+
+  BleDescriptor(String uuid, {this.instanceId})
+      : uuid = BleUuidParser.string(uuid);
   BleCharOperationMetadata? metaData;
 
   BleDescriptor copyWithMetadata(BleCharOperationMetadata? value) {
@@ -98,7 +122,7 @@ class BleDescriptor {
   Map<String, dynamic> toJson() => <String, dynamic>{'uuid': uuid};
 
   @override
-  String toString() => 'BleDescriptor{uuid: $uuid}';
+  String toString() => 'BleDescriptor{uuid: $uuid, instanceId: $instanceId}';
 
   @override
   bool operator ==(Object other) {

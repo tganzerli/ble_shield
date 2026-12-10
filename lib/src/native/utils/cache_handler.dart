@@ -44,39 +44,73 @@ class CacheHandler {
   bool hasDiscoveredServices(String deviceId) =>
       _servicesDiscovered.contains(deviceId);
 
-  /// Internal cache to store subscribed characteristic UUIDs for each device.
-  final Map<String, Set<String>> _subscriptionsCache = {};
+  /// Internal cache to store subscribed characteristics for each device: the
+  /// characteristic UUID, or the attribute ref when the subscription named
+  /// instance ids, so two characteristics that share a UUID are tracked apart.
+  final Map<String, Set<Object>> _subscriptionsCache = {};
 
   /// Updates the subscription state of a characteristic for a specific device.
+  /// [ref] names the attribute: its service, and with instance ids the
+  /// instance, so characteristics that share a UUID are kept apart.
+  ///
+  /// A subscription by UUID and one by instance ids may name the same
+  /// attribute (ble_shield addresses a characteristic by UUID when its path is
+  /// unique), so an unsubscription by instance ids also removes the UUID entry
+  /// of the same service and characteristic, and one by UUID also removes its
+  /// instance entries. Entries of other services are left alone.
   void updateSubscription(
     String deviceId,
     String characteristicId,
-    bool isSubscribed,
-  ) {
-    final normalizedCharId = BleUuidParser.string(characteristicId);
+    bool isSubscribed, {
+    BleAttributeRef? ref,
+  }) {
+    final uuid = BleUuidParser.string(characteristicId);
+    final Object key = ref == null
+        ? uuid
+        : BleAttributeRef(
+            service: ref.service,
+            serviceInstanceId: ref.serviceInstanceId,
+            characteristic: uuid,
+            characteristicInstanceId: ref.characteristicInstanceId,
+          );
     if (isSubscribed) {
-      (_subscriptionsCache[deviceId] ??= {}).add(normalizedCharId);
-    } else {
-      _subscriptionsCache[deviceId]?.remove(normalizedCharId);
-      if (_subscriptionsCache[deviceId]?.isEmpty ?? false) {
-        _subscriptionsCache.remove(deviceId);
-      }
+      (_subscriptionsCache[deviceId] ??= {}).add(key);
+      return;
     }
+    final keys = _subscriptionsCache[deviceId];
+    if (keys == null) return;
+    if (key is BleAttributeRef) {
+      keys.removeWhere((k) =>
+          k is BleAttributeRef &&
+          k.service == key.service &&
+          k.characteristic == uuid &&
+          (k == key || !k.hasInstanceIds || !key.hasInstanceIds));
+    } else {
+      keys.remove(key);
+    }
+    if (keys.isEmpty) _subscriptionsCache.remove(deviceId);
   }
 
-  /// Checks if a characteristic is subscribed to on a specific device.
+  static String _uuidOf(Object key) =>
+      key is BleAttributeRef ? key.characteristic : key as String;
+
+  /// Checks if a characteristic is subscribed to on a specific device: any
+  /// instance of it, when the device repeats its UUID.
   bool isSubscribed(String deviceId, String characteristicId) {
     try {
       final normalizedCharId = BleUuidParser.string(characteristicId);
-      return _subscriptionsCache[deviceId]?.contains(normalizedCharId) ?? false;
+      return _subscriptionsCache[deviceId]
+              ?.any((key) => _uuidOf(key) == normalizedCharId) ??
+          false;
     } catch (_) {
       return false;
     }
   }
 
-  /// Retrieves the list of subscribed characteristic UUIDs for a specific device.
+  /// Retrieves the list of subscribed characteristic UUIDs for a specific
+  /// device, each once.
   List<String> getSubscribedCharacteristics(String deviceId) =>
-      _subscriptionsCache[deviceId]?.toList() ?? [];
+      _subscriptionsCache[deviceId]?.map(_uuidOf).toSet().toList() ?? [];
 
   /// Resets the cache for a specific device, removing all stored services and subscriptions.
   void resetDeviceCache(String deviceId) {

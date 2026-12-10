@@ -434,20 +434,31 @@ class UniversalDevicePickerResult {
 }
 
 /// Central/GATT models
+///
+/// [instanceId] (here and on the characteristic and descriptor) tells apart
+/// attributes that share a UUID, within the connection whose discovery
+/// reported it. `null` where the platform has none (Windows). Android: the
+/// service and characteristic `getInstanceId()`, the descriptor index. Apple:
+/// the discovery order. Pass it back in the GATT calls below; `null` there
+/// resolves by UUID.
 class BleShieldNativeService {
   BleShieldNativeService({
     required this.uuid,
     this.characteristics,
+    this.instanceId,
   });
 
   String uuid;
 
   List<BleShieldNativeCharacteristic>? characteristics;
 
+  int? instanceId;
+
   List<Object?> _toList() {
     return <Object?>[
       uuid,
       characteristics,
+      instanceId,
     ];
   }
 
@@ -461,6 +472,7 @@ class BleShieldNativeService {
       uuid: result[0]! as String,
       characteristics:
           (result[1] as List<Object?>?)?.cast<BleShieldNativeCharacteristic>(),
+      instanceId: result[2] as int?,
     );
   }
 
@@ -474,7 +486,8 @@ class BleShieldNativeService {
       return true;
     }
     return _deepEquals(uuid, other.uuid) &&
-        _deepEquals(characteristics, other.characteristics);
+        _deepEquals(characteristics, other.characteristics) &&
+        _deepEquals(instanceId, other.instanceId);
   }
 
   @override
@@ -483,7 +496,7 @@ class BleShieldNativeService {
 
   @override
   String toString() {
-    return 'BleShieldNativeService(uuid: $uuid, characteristics: $characteristics)';
+    return 'BleShieldNativeService(uuid: $uuid, characteristics: $characteristics, instanceId: $instanceId)';
   }
 }
 
@@ -492,6 +505,7 @@ class BleShieldNativeCharacteristic {
     required this.uuid,
     required this.properties,
     required this.descriptors,
+    this.instanceId,
   });
 
   String uuid;
@@ -500,11 +514,14 @@ class BleShieldNativeCharacteristic {
 
   List<BleShieldNativeDescriptor> descriptors;
 
+  int? instanceId;
+
   List<Object?> _toList() {
     return <Object?>[
       uuid,
       properties,
       descriptors,
+      instanceId,
     ];
   }
 
@@ -519,6 +536,7 @@ class BleShieldNativeCharacteristic {
       properties: (result[1]! as List<Object?>).cast<CharacteristicProperty>(),
       descriptors:
           (result[2]! as List<Object?>).cast<BleShieldNativeDescriptor>(),
+      instanceId: result[3] as int?,
     );
   }
 
@@ -534,7 +552,8 @@ class BleShieldNativeCharacteristic {
     }
     return _deepEquals(uuid, other.uuid) &&
         _deepEquals(properties, other.properties) &&
-        _deepEquals(descriptors, other.descriptors);
+        _deepEquals(descriptors, other.descriptors) &&
+        _deepEquals(instanceId, other.instanceId);
   }
 
   @override
@@ -543,20 +562,24 @@ class BleShieldNativeCharacteristic {
 
   @override
   String toString() {
-    return 'BleShieldNativeCharacteristic(uuid: $uuid, properties: $properties, descriptors: $descriptors)';
+    return 'BleShieldNativeCharacteristic(uuid: $uuid, properties: $properties, descriptors: $descriptors, instanceId: $instanceId)';
   }
 }
 
 class BleShieldNativeDescriptor {
   BleShieldNativeDescriptor({
     required this.uuid,
+    this.instanceId,
   });
 
   String uuid;
 
+  int? instanceId;
+
   List<Object?> _toList() {
     return <Object?>[
       uuid,
+      instanceId,
     ];
   }
 
@@ -568,6 +591,7 @@ class BleShieldNativeDescriptor {
     result as List<Object?>;
     return BleShieldNativeDescriptor(
       uuid: result[0]! as String,
+      instanceId: result[1] as int?,
     );
   }
 
@@ -581,7 +605,8 @@ class BleShieldNativeDescriptor {
     if (identical(this, other)) {
       return true;
     }
-    return _deepEquals(uuid, other.uuid);
+    return _deepEquals(uuid, other.uuid) &&
+        _deepEquals(instanceId, other.instanceId);
   }
 
   @override
@@ -590,7 +615,7 @@ class BleShieldNativeDescriptor {
 
   @override
   String toString() {
-    return 'BleShieldNativeDescriptor(uuid: $uuid)';
+    return 'BleShieldNativeDescriptor(uuid: $uuid, instanceId: $instanceId)';
   }
 }
 
@@ -1932,8 +1957,16 @@ class BleShieldNativePlatformChannel {
     );
   }
 
-  Future<void> setNotifiable(String deviceId, String service,
-      String characteristic, BleInputProperty bleInputProperty) async {
+  /// The trailing instance ids of the GATT calls pick one attribute among
+  /// those sharing a UUID (see [BleShieldNativeService]); `null` resolves by
+  /// UUID. An id the device does not have fails with `characteristicNotFound`.
+  Future<void> setNotifiable(
+      String deviceId,
+      String service,
+      String characteristic,
+      BleInputProperty bleInputProperty,
+      int? serviceInstanceId,
+      int? characteristicInstanceId) async {
     final pigeonVar_channelName =
         'dev.flutter.pigeon.ble_shield.BleShieldNativePlatformChannel.setNotifiable$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
@@ -1941,8 +1974,15 @@ class BleShieldNativePlatformChannel {
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel
-        .send(<Object?>[deviceId, service, characteristic, bleInputProperty]);
+    final Future<Object?> pigeonVar_sendFuture =
+        pigeonVar_channel.send(<Object?>[
+      deviceId,
+      service,
+      characteristic,
+      bleInputProperty,
+      serviceInstanceId,
+      characteristicInstanceId
+    ]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
 
     _extractReplyValueOrThrow(
@@ -1977,7 +2017,11 @@ class BleShieldNativePlatformChannel {
   }
 
   Future<Uint8List> readValue(
-      String deviceId, String service, String characteristic) async {
+      String deviceId,
+      String service,
+      String characteristic,
+      int? serviceInstanceId,
+      int? characteristicInstanceId) async {
     final pigeonVar_channelName =
         'dev.flutter.pigeon.ble_shield.BleShieldNativePlatformChannel.readValue$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
@@ -1985,8 +2029,14 @@ class BleShieldNativePlatformChannel {
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture =
-        pigeonVar_channel.send(<Object?>[deviceId, service, characteristic]);
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel
+        .send(<Object?>[
+      deviceId,
+      service,
+      characteristic,
+      serviceInstanceId,
+      characteristicInstanceId
+    ]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
 
     final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
@@ -1997,8 +2047,14 @@ class BleShieldNativePlatformChannel {
     return pigeonVar_replyValue! as Uint8List;
   }
 
-  Future<Uint8List> readDescriptorValue(String deviceId, String service,
-      String characteristic, String descriptor) async {
+  Future<Uint8List> readDescriptorValue(
+      String deviceId,
+      String service,
+      String characteristic,
+      String descriptor,
+      int? serviceInstanceId,
+      int? characteristicInstanceId,
+      int? descriptorInstanceId) async {
     final pigeonVar_channelName =
         'dev.flutter.pigeon.ble_shield.BleShieldNativePlatformChannel.readDescriptorValue$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
@@ -2006,8 +2062,16 @@ class BleShieldNativePlatformChannel {
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel
-        .send(<Object?>[deviceId, service, characteristic, descriptor]);
+    final Future<Object?> pigeonVar_sendFuture =
+        pigeonVar_channel.send(<Object?>[
+      deviceId,
+      service,
+      characteristic,
+      descriptor,
+      serviceInstanceId,
+      characteristicInstanceId,
+      descriptorInstanceId
+    ]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
 
     final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
@@ -2043,7 +2107,9 @@ class BleShieldNativePlatformChannel {
       String service,
       String characteristic,
       Uint8List value,
-      BleOutputProperty bleOutputProperty) async {
+      BleOutputProperty bleOutputProperty,
+      int? serviceInstanceId,
+      int? characteristicInstanceId) async {
     final pigeonVar_channelName =
         'dev.flutter.pigeon.ble_shield.BleShieldNativePlatformChannel.writeValue$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
@@ -2051,8 +2117,16 @@ class BleShieldNativePlatformChannel {
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(
-        <Object?>[deviceId, service, characteristic, value, bleOutputProperty]);
+    final Future<Object?> pigeonVar_sendFuture =
+        pigeonVar_channel.send(<Object?>[
+      deviceId,
+      service,
+      characteristic,
+      value,
+      bleOutputProperty,
+      serviceInstanceId,
+      characteristicInstanceId
+    ]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
 
     _extractReplyValueOrThrow(
@@ -2062,8 +2136,15 @@ class BleShieldNativePlatformChannel {
     );
   }
 
-  Future<void> writeDescriptorValue(String deviceId, String service,
-      String characteristic, String descriptor, Uint8List value) async {
+  Future<void> writeDescriptorValue(
+      String deviceId,
+      String service,
+      String characteristic,
+      String descriptor,
+      Uint8List value,
+      int? serviceInstanceId,
+      int? characteristicInstanceId,
+      int? descriptorInstanceId) async {
     final pigeonVar_channelName =
         'dev.flutter.pigeon.ble_shield.BleShieldNativePlatformChannel.writeDescriptorValue$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
@@ -2071,8 +2152,17 @@ class BleShieldNativePlatformChannel {
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel
-        .send(<Object?>[deviceId, service, characteristic, descriptor, value]);
+    final Future<Object?> pigeonVar_sendFuture =
+        pigeonVar_channel.send(<Object?>[
+      deviceId,
+      service,
+      characteristic,
+      descriptor,
+      value,
+      serviceInstanceId,
+      characteristicInstanceId,
+      descriptorInstanceId
+    ]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
 
     _extractReplyValueOrThrow(
@@ -2266,8 +2356,17 @@ abstract class BleShieldNativeCallbackChannel {
   /// Apple has no scan-failure callback and never sends it.
   Future<void> onScanFailed(int errorCode);
 
-  Future<void> onValueChanged(String deviceId, String characteristicId,
-      Uint8List value, int? timestamp);
+  /// [serviceId], [serviceInstanceId] and [characteristicInstanceId] say
+  /// which attribute sent the value when several share [characteristicId];
+  /// `null` where the platform has no instance ids (Windows).
+  Future<void> onValueChanged(
+      String deviceId,
+      String characteristicId,
+      Uint8List value,
+      int? timestamp,
+      String? serviceId,
+      int? serviceInstanceId,
+      int? characteristicInstanceId);
 
   /// [errorCode] classifies a failed connection or an unexpected disconnect
   /// (`deviceDisconnected`, `connectionTimeout`, `connectionFailed`, ...),
@@ -2405,9 +2504,18 @@ abstract class BleShieldNativeCallbackChannel {
           final String arg_characteristicId = args[1]! as String;
           final Uint8List arg_value = args[2]! as Uint8List;
           final int? arg_timestamp = args[3] as int?;
+          final String? arg_serviceId = args[4] as String?;
+          final int? arg_serviceInstanceId = args[5] as int?;
+          final int? arg_characteristicInstanceId = args[6] as int?;
           try {
             await api.onValueChanged(
-                arg_deviceId, arg_characteristicId, arg_value, arg_timestamp);
+                arg_deviceId,
+                arg_characteristicId,
+                arg_value,
+                arg_timestamp,
+                arg_serviceId,
+                arg_serviceInstanceId,
+                arg_characteristicInstanceId);
             return wrapResponse(empty: true);
           } on PlatformException catch (e) {
             return wrapResponse(error: e);

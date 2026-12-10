@@ -513,6 +513,8 @@ void BleShieldPlugin::SetNotifiable(
     const std::string &device_id, const std::string &service,
     const std::string &characteristic,
     const BleInputProperty &ble_input_property,
+    const int64_t * /*service_instance_id*/,
+    const int64_t * /*characteristic_instance_id*/,
     std::function<void(std::optional<FlutterError> reply)> result) {
   SetNotifiableAsync(device_id, service, characteristic, ble_input_property,
                      result);
@@ -520,7 +522,8 @@ void BleShieldPlugin::SetNotifiable(
 
 void BleShieldPlugin::ReadValue(
     const std::string &device_id, const std::string &service,
-    const std::string &characteristic,
+    const std::string &characteristic, const int64_t * /*service_instance_id*/,
+    const int64_t * /*characteristic_instance_id*/,
     std::function<void(ErrorOr<std::vector<uint8_t>> reply)> result) {
   BleShieldNativeLogger::LogDebugWithTimestamp("READ -> " + device_id + " " +
                                             service + " " + characteristic);
@@ -613,6 +616,8 @@ void BleShieldPlugin::WriteValue(
     const std::string &device_id, const std::string &service,
     const std::string &characteristic, const std::vector<uint8_t> &value,
     const BleOutputProperty &ble_output_property,
+    const int64_t * /*service_instance_id*/,
+    const int64_t * /*characteristic_instance_id*/,
     std::function<void(std::optional<FlutterError> reply)> result) {
   BleShieldNativeLogger::LogDebugWithTimestamp(
       "WRITE -> " + device_id + " " + service + " " + characteristic +
@@ -719,6 +724,9 @@ void BleShieldPlugin::WriteValue(
 void BleShieldPlugin::ReadDescriptorValue(
     const std::string &device_id, const std::string &service,
     const std::string &characteristic, const std::string &descriptor,
+    const int64_t * /*service_instance_id*/,
+    const int64_t * /*characteristic_instance_id*/,
+    const int64_t * /*descriptor_instance_id*/,
     std::function<void(ErrorOr<std::vector<uint8_t>> reply)> result) {
   BleShieldNativeLogger::LogDebugWithTimestamp("READ_DESCRIPTOR -> " + device_id +
                                             " " + service + " " +
@@ -854,6 +862,9 @@ void BleShieldPlugin::WriteDescriptorValue(
     const std::string &device_id, const std::string &service,
     const std::string &characteristic, const std::string &descriptor,
     const std::vector<uint8_t> &value,
+    const int64_t * /*service_instance_id*/,
+    const int64_t * /*characteristic_instance_id*/,
+    const int64_t * /*descriptor_instance_id*/,
     std::function<void(std::optional<FlutterError> reply)> result) {
   BleShieldNativeLogger::LogDebugWithTimestamp(
       "WRITE_DESCRIPTOR -> " + device_id + " " + service + " " +
@@ -3388,7 +3399,8 @@ void BleShieldPlugin::GattCharacteristicValueChanged(
         return;
       }
       channel->OnValueChanged(device_id, characteristic_id, bytes, &timestamp,
-                              SuccessCallback, ErrorCallback);
+                              nullptr, nullptr, nullptr, SuccessCallback,
+                              ErrorCallback);
     });
   } catch (const hresult_error &err) {
     BleShieldNativeLogger::LogError(

@@ -43,6 +43,10 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v5
+      # flutter-action unzips the SDK when it is not cached; the Windows
+      # runner no longer ships unzip.
+      - name: unzip for flutter-action
+        run: command -v unzip || choco install unzip -y --no-progress
       - uses: subosito/flutter-action@v2
         with:
           channel: stable

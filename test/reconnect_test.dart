@@ -410,6 +410,23 @@ void main() {
     }, timeout: const Timeout(Duration(seconds: 10)));
   });
 
+  group('restored ids', () {
+    fakeTest(
+        'a repeated native "connected" after a reconnection is not "restored"',
+        () async {
+      final d = await build();
+      await d.connect();
+      d.setAutoReconnect(true, delay: delay);
+      fake.emitConnection(id, false);
+      await wait(300); // the attempt connects; its event comes in it
+      expect(d.isConnected, isTrue);
+      fake.emitConnection(id, true); // the same link, reported again
+      await settle();
+      expect(shield.restoredIds, isEmpty);
+      await d.dispose();
+    });
+  });
+
   // A session ended by the app with disconnect(rearm: false) must not
   // reconnect on its own; the next connection is up to the app. No timer: the suspension ends on an event.
   group('disconnect(rearm: false)', () {

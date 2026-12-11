@@ -49,9 +49,11 @@ enum ShieldErrorCode {
   invalidArgument,
 
   /// The user dismissed a system picker (the browser's Bluetooth chooser in
-  /// `BleShield.requestDevice`), or `BleShieldClient.pauseGatt` with
+  /// `BleShield.requestDevice`), `BleShieldClient.pauseGatt` with
   /// `abortConnect` aborted a connect of that client ([ShieldError.client]
-  /// names it).
+  /// names it), or a GATT operation held by a pause failed because its
+  /// paused client gave up the device (`BleShieldClient.disconnect` or
+  /// `dispose` left it with no owner; [ShieldError.client] names the client).
   cancelled,
 
   /// A [BleShieldClient] acted on a device it does not own (e.g.
@@ -96,7 +98,9 @@ class ShieldError implements Exception {
   /// whose call ran the start is named.
   ///
   /// For a connect that `BleShieldClient.pauseGatt` aborted
-  /// ([ShieldErrorCode.cancelled]): the client that paused.
+  /// ([ShieldErrorCode.cancelled]): the client that paused. For a held GATT
+  /// operation that failed because its paused client gave up the device
+  /// ([ShieldErrorCode.cancelled]): that client.
   final String? client;
 
   @override

@@ -1301,7 +1301,8 @@ void main() {
       expect(shield.device(y).isConnected, isTrue);
     });
 
-    test('pause and resume are idempotent; dispose resumes', () async {
+    test('pause and resume are idempotent; dispose resumes after the owners',
+        () async {
       final shield = build();
       final a = shield.client('a');
       final b = shield.client('b');
@@ -1314,10 +1315,14 @@ void main() {
       final held = shield.device(x).discoverServices();
       await settle();
       expect(discovers(), isEmpty);
-      await b.dispose(); // resumes b first: x is no longer all-paused
+      // b leaves while still paused: x keeps one owner, paused, and stays
+      // held, as after b.disconnect(x).
+      await b.dispose();
+      await settle();
+      expect(discovers(), isEmpty);
+      await a.resumeGatt();
       await held;
       expect(discovers(), ['discover:$x']);
-      await a.resumeGatt();
       await a.resumeGatt();
       expect(a.isGattPaused, isFalse);
 
@@ -1327,10 +1332,13 @@ void main() {
       await c.pauseGatt();
       final heldZ = shield.device(z).discoverServices();
       await settle();
+      final failed =
+          expectLater(heldZ, throwsA(shieldError(ShieldErrorCode.cancelled)));
       await c.dispose();
-      await heldZ; // released by the dispose, ahead of its disconnect
-      expect(discovers().last, 'discover:$z');
+      await failed; // failed by the dispose, never sent
+      expect(discovers(), ['discover:$x']);
       expect(shield.device(z).isConnected, isFalse);
+      expect(shield.clients, [a]);
     });
 
     test('abortConnect aborts the connect holding the lock with cancelled',
@@ -1558,6 +1566,318 @@ void main() {
       await wait(1000);
       expect(fake.connects.where((c) => c.$2), hasLength(1));
       expect(dx.isConnected, isTrue);
+    });
+
+    test('a held operation fails when its paused client disconnects', () async {
+      final shield = build();
+      final a = shield.client('a');
+      await a.connect(x);
+      await a.pauseGatt();
+      final held = shield.device(x).discoverServices();
+      await settle();
+      final disconnected = a.disconnect(x);
+      await expectLater(
+          held,
+          throwsA(isA<ShieldError>()
+              .having((e) => e.code, 'code', ShieldErrorCode.cancelled)
+              .having((e) => e.client, 'client', 'a')));
+      await disconnected;
+      expect(discovers(), isEmpty);
+      expect(fake.calls, contains('disconnect:$x'));
+    });
+
+    test("a held write never reaches the device its paused client leaves",
+        () async {
+      fake.services[x] = [
+        service('FFF0', [
+          characteristic('FFF1', [CharacteristicProperty.write]),
+        ]),
+      ];
+      final shield = build();
+      final a = shield.client('a');
+      final dev = await a.connect(x);
+      final c = (await dev.discoverServices()).single.characteristics.single;
+      await a.pauseGatt();
+      final held = c.write([1, 2, 3]);
+      await settle();
+      final failed =
+          expectLater(held, throwsA(shieldError(ShieldErrorCode.cancelled)));
+      await a.disconnect(x);
+      await failed;
+      expect(fake.calls.where((c) => c.startsWith('write:')), isEmpty);
+      expect(dev.isConnected, isFalse);
+    });
+
+    test('a device left to other paused owners stays held', () async {
+      final shield = build();
+      final a = shield.client('a');
+      final b = shield.client('b');
+      await a.connect(x);
+      await b.connect(x);
+      await a.pauseGatt();
+      await b.pauseGatt();
+      final held = shield.device(x).discoverServices();
+      await settle();
+      await a.disconnect(x);
+      await settle();
+      expect(discovers(), isEmpty, reason: 'b still owns x, paused');
+      expect(shield.device(x).isConnected, isTrue);
+      await b.resumeGatt();
+      await held;
+      expect(discovers(), ['discover:$x']);
+    });
+
+    test("only the left device's held operations fail", () async {
+      final shield = build();
+      final a = shield.client('a');
+      await a.connect(x);
+      await a.connect(y);
+      await a.pauseGatt();
+      final onX = shield.device(x).discoverServices();
+      final onY = shield.device(y).discoverServices();
+      await settle();
+      final failed =
+          expectLater(onX, throwsA(shieldError(ShieldErrorCode.cancelled)));
+      await a.disconnect(x);
+      await failed;
+      await settle();
+      expect(discovers(), isEmpty, reason: 'y is still held');
+      await a.resumeGatt();
+      await onY;
+      expect(discovers(), ['discover:$y']);
+    });
+
+    fakeTest('the operation holding the lock finishes before the disconnect',
+        () async {
+      final shield = build();
+      final a = shield.client('a');
+      await a.connect(x);
+      fake.gattDelay = const Duration(seconds: 1);
+      final running = shield.device(x).discoverServices();
+      await settle();
+      await a.pauseGatt();
+      final queued = shield.device(x).readRssi();
+      await settle();
+      final failed =
+          expectLater(queued, throwsA(shieldError(ShieldErrorCode.cancelled)));
+      final disconnecting = a.disconnect(x);
+      await failed;
+      expect(fake.calls.where((c) => c.startsWith('disconnect:')), isEmpty,
+          reason: 'waits for the running operation');
+      await wait(2000);
+      await running;
+      await disconnecting;
+      expect(discovers(), ['discover:$x']);
+      expect(fake.calls.where((c) => c.startsWith('rssi:')), isEmpty);
+      expect(fake.calls.last, 'disconnect:$x');
+    });
+
+    test(
+        'a failed disconnect keeps the ownership; the held operation stays '
+        'failed', () async {
+      final shield = build();
+      final a = shield.client('a');
+      await a.connect(x);
+      await a.pauseGatt();
+      final held = shield.device(x).discoverServices();
+      await settle();
+      final failed =
+          expectLater(held, throwsA(shieldError(ShieldErrorCode.cancelled)));
+      fake.disconnectError = PlatformException(code: 'boom');
+      await expectLater(a.disconnect(x), throwsA(isA<ShieldError>()));
+      await failed;
+      expect(a.owns(x), isTrue);
+      fake.disconnectError = null;
+      final next = shield.device(x).discoverServices();
+      await settle();
+      expect(discovers(), isEmpty, reason: 'held again: a owns x, paused');
+      await a.resumeGatt();
+      await next;
+      expect(discovers(), ['discover:$x']);
+    });
+
+    fakeTest(
+        "a held auto-reconnect attempt follows disconnect's rearm, not the "
+        'withdraw', () async {
+      final shield = build();
+      final a = shield.client('a');
+      final dx = shield.device(x);
+      dx.setAutoReconnect(true, delay: const Duration(milliseconds: 10));
+      await a.connect(x);
+      final b = shield.client('b');
+      final dy = shield.device(y);
+      dy.setAutoReconnect(true, delay: const Duration(milliseconds: 10));
+      await b.connect(y);
+      await a.pauseGatt();
+      await b.pauseGatt();
+      fake.emitConnection(x, false);
+      fake.emitConnection(y, false);
+      await wait(1000);
+      expect(fake.connects.where((c) => c.$2), isEmpty,
+          reason: 'both attempts are held');
+
+      // Default rearm on a dropped device: the link-loss attempt runs.
+      await a.disconnect(x);
+      await wait(1000);
+      expect(fake.connects.where((c) => c.$2).map((c) => c.$1), [x]);
+
+      // rearm: false cancels it before it runs.
+      await b.disconnect(y, rearm: false);
+      await wait(1000);
+      expect(fake.connects.where((c) => c.$2).map((c) => c.$1), [x]);
+    });
+
+    test('a held operation fails when its paused client is disposed', () async {
+      final shield = build();
+      final a = shield.client('a');
+      await a.connect(x);
+      await a.pauseGatt();
+      final held = shield.device(x).discoverServices();
+      await settle();
+      final disposed = a.dispose();
+      await expectLater(
+          held,
+          throwsA(isA<ShieldError>()
+              .having((e) => e.code, 'code', ShieldErrorCode.cancelled)
+              .having((e) => e.client, 'client', 'a')));
+      await disposed;
+      expect(discovers(), isEmpty);
+      expect(fake.calls, contains('disconnect:$x'));
+    });
+  });
+
+  group('dispose with queued GATT operations', () {
+    List<String> rssis() => [
+          for (final c in fake.calls)
+            if (c.startsWith('rssi:')) c
+        ];
+
+    final disposed = isA<ShieldError>()
+        .having((e) => e.code, 'code', ShieldErrorCode.invalidArgument)
+        .having((e) => e.message, 'message', contains('disposed'));
+
+    test('ShieldDevice.dispose fails a held operation of the device', () async {
+      final shield = build();
+      final a = shield.client('a');
+      await a.connect(x);
+      await a.pauseGatt();
+      final held = shield.device(x).readRssi();
+      await settle();
+      final failed = expectLater(held, throwsA(disposed));
+      await shield.device(x).dispose();
+      await a.resumeGatt();
+      await failed;
+      await settle();
+      expect(rssis(), isEmpty);
+    });
+
+    fakeTest('ShieldDevice.dispose fails an operation waiting behind another',
+        () async {
+      final shield = build();
+      await shield.device(x).connect();
+      await shield.device(y).connect();
+      fake.gattDelay = const Duration(seconds: 1);
+      final running = shield.device(y).readRssi();
+      await settle();
+      final waiting = shield.device(x).readRssi();
+      final failed = expectLater(waiting, throwsA(disposed));
+      await shield.device(x).dispose();
+      await failed;
+      await wait(2000);
+      await running; // another device's operation is not touched
+      expect(rssis(), ['rssi:$y']);
+    });
+
+    fakeTest(
+        "ShieldDevice.dispose lets the device's running operation finish; a "
+        'new instance works', () async {
+      final shield = build();
+      final old = shield.device(x);
+      await old.connect();
+      fake.gattDelay = const Duration(seconds: 1);
+      final running = old.readRssi();
+      await settle();
+      final behind = old.readRssi();
+      final failed = expectLater(behind, throwsA(disposed));
+      await old.dispose();
+      await failed;
+      await wait(2000);
+      expect(await running, -50);
+      expect(rssis(), ['rssi:$x']);
+
+      final fresh = shield.device(x);
+      expect(fresh, isNot(same(old)));
+      expect(fresh.isConnected, isTrue);
+      final read = fresh.readRssi();
+      await wait(2000);
+      expect(await read, -50);
+      expect(rssis(), ['rssi:$x', 'rssi:$x']);
+    });
+
+    test('BleShield.dispose fails a held operation', () async {
+      final shield = build();
+      final a = shield.client('a');
+      await a.connect(x);
+      await a.pauseGatt();
+      final held = shield.device(x).readRssi();
+      await settle();
+      final failed = expectLater(held, throwsA(disposed));
+      await shield.dispose();
+      await failed;
+      await settle();
+      expect(rssis(), isEmpty);
+    });
+
+    test(
+        'BleShield.dispose with a named client: nothing queued runs while the '
+        'teardown yields', () async {
+      final shield = build();
+      final a = shield.client('a');
+      await a.connect(z);
+      await shield.device(x).connect();
+      // No await in between. z's operation is handed the lock at once, but its
+      // body only runs in a microtask; x's waits behind it. Before the fix,
+      // the client's teardown yielded first: z's ran, then handed the lock to
+      // x's, and both reached the native layer.
+      final granted = shield.device(z).readRssi();
+      final waiting = shield.device(x).readRssi(); // not held: just queued
+      final failed = Future.wait([
+        expectLater(granted, throwsA(disposed)), // the body's own check
+        expectLater(waiting, throwsA(disposed)), // taken out of the queue
+      ]);
+      await shield.dispose();
+      await failed;
+      await settle();
+      expect(rssis(), isEmpty);
+    });
+
+    fakeTest('BleShield.dispose fails the operations waiting on every device',
+        () async {
+      final shield = build();
+      await shield.device(x).connect();
+      await shield.device(y).connect();
+      await shield.device(z).connect();
+      fake.gattDelay = const Duration(seconds: 1);
+      final running = shield.device(z).readRssi();
+      await settle();
+      final onX = shield.device(x).readRssi();
+      final onY = shield.device(y).readRssi();
+      final failed = Future.wait([
+        expectLater(onX, throwsA(disposed)),
+        expectLater(onY, throwsA(disposed)),
+      ]);
+      // Not awaited: its stream cancels complete in the root zone, which fake
+      // time never drains (see fakeTest); the real-time tests await it. Its
+      // error, if any, is still checked.
+      Object? disposeError;
+      unawaited(shield.dispose().catchError((Object e) {
+        disposeError = e;
+      }));
+      await failed;
+      await wait(2000);
+      await running; // the one holding the lock finishes
+      expect(rssis(), ['rssi:$z']);
+      expect(disposeError, isNull);
     });
   });
 

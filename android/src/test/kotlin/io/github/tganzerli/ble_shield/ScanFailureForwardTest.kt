@@ -43,6 +43,9 @@ internal class ScanFailureForwardTest {
     private val settings: ScanSettings = Mockito.mock(ScanSettings::class.java)
     private val filters = emptyList<ScanFilter>()
 
+    // The time SafeScanner sees; a test moves it to run a delayed retry.
+    private var now = 1_000_000L
+
     // The retry SafeScanner schedules; never run unless a test asks.
     private val retryHandler: Handler = Mockito.mock(Handler::class.java)
 
@@ -75,7 +78,7 @@ internal class ScanFailureForwardTest {
         Mockito.`when`(manager.adapter).thenReturn(adapter)
         Mockito.`when`(retryHandler.postDelayed(any(), anyLong())).thenReturn(true)
 
-        val scanner = SafeScanner(manager, retryHandler, reportsThrottle = true)
+        val scanner = SafeScanner(manager, retryHandler, reportsThrottle = true, clock = { now })
         plugin.setField("safeScanner", scanner)
         return plugin to scanner
     }
@@ -126,5 +129,93 @@ internal class ScanFailureForwardTest {
         plugin.scanCallback().onScanFailed(ScanCallback.SCAN_FAILED_SCANNING_TOO_FREQUENTLY)
 
         assertEquals(listOf(ScanCallback.SCAN_FAILED_SCANNING_TOO_FREQUENTLY.toLong()), scanFailures)
+    }
+
+    // A BluetoothLeScanner that, like the platform, refuses a callback it
+    // still has registered with SCAN_FAILED_ALREADY_STARTED.
+    private fun refuseRegisteredCallbacks(): MutableSet<ScanCallback> {
+        val registered = mutableSetOf<ScanCallback>()
+        Mockito.doAnswer { invocation ->
+            val callback = invocation.getArgument<ScanCallback>(2)
+            if (!registered.add(callback)) {
+                callback.onScanFailed(ScanCallback.SCAN_FAILED_ALREADY_STARTED)
+            }
+            null
+        }.`when`(leScanner).startScan(anyList(), any(ScanSettings::class.java), any(ScanCallback::class.java))
+        Mockito.doAnswer { invocation ->
+            registered.remove(invocation.getArgument<ScanCallback>(0))
+            null
+        }.`when`(leScanner).stopScan(any(ScanCallback::class.java))
+        return registered
+    }
+
+    // An adapter cycle with the scan on leaves the callback registered in the
+    // BluetoothLeScanner: the plugin's stopScan cannot run while the adapter
+    // is off. The next start with it used to fail with ALREADY_STARTED.
+    @Test
+    fun aStartAfterAStaleRegistrationDoesNotFail() {
+        val (plugin, scanner) = plugin()
+        val callback = plugin.scanCallback()
+        refuseRegisteredCallbacks()
+
+        scanner.startScan(filters, settings, callback)
+        // The adapter goes off and on: nothing unregisters the callback.
+        scanner.startScan(filters, settings, callback)
+
+        assertTrue(scanFailures.isEmpty())
+        val order = Mockito.inOrder(leScanner)
+        repeat(2) {
+            order.verify(leScanner).stopScan(callback)
+            order.verify(leScanner).startScan(filters, settings, callback)
+        }
+    }
+
+    @Test
+    fun theDelayedRetryAlsoClearsAStaleRegistration() {
+        val (plugin, scanner) = plugin()
+        val callback = plugin.scanCallback()
+        val registered = refuseRegisteredCallbacks()
+        val retry = org.mockito.ArgumentCaptor.forClass(Runnable::class.java)
+        repeat(5) { scanner.startScan(filters, settings, callback) }
+        scanFailures.clear()
+
+        scanner.startScan(filters, settings, callback) // throttled: retries later
+        val delay = org.mockito.ArgumentCaptor.forClass(Long::class.java)
+        Mockito.verify(retryHandler).postDelayed(retry.capture(), delay.capture())
+        registered.add(callback) // a registration left behind before the retry runs
+        Mockito.clearInvocations(leScanner)
+        now += delay.value // the throttle window has passed when the retry runs
+        retry.value.run()
+
+        val order = Mockito.inOrder(leScanner)
+        order.verify(leScanner).stopScan(callback)
+        order.verify(leScanner).startScan(filters, settings, callback)
+        assertTrue(scanFailures.isEmpty())
+    }
+
+    @Test
+    fun aFailureClearingThePreviousScanDoesNotBlockTheStart() {
+        val (plugin, scanner) = plugin()
+        val callback = plugin.scanCallback()
+        Mockito.doThrow(IllegalStateException("adapter not ready"))
+            .`when`(leScanner).stopScan(any(ScanCallback::class.java))
+
+        scanner.startScan(filters, settings, callback)
+
+        Mockito.verify(leScanner).startScan(filters, settings, callback)
+        assertTrue(scanFailures.isEmpty())
+        assertTrue(scanner.isScanning())
+    }
+
+    @Test
+    fun aThrottledStartDoesNotTouchTheScanner() {
+        val (plugin, scanner) = plugin()
+        val callback = plugin.scanCallback()
+        repeat(5) { scanner.startScan(filters, settings, callback) }
+        Mockito.clearInvocations(leScanner)
+
+        scanner.startScan(filters, settings, callback) // throttled: retries later
+
+        Mockito.verifyNoInteractions(leScanner)
     }
 }

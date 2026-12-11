@@ -328,7 +328,7 @@ try {
 | `unsupported` | The platform does not have this feature. |
 | `unauthorized` | Bluetooth permission is missing (on the web, also a chooser opened without a user gesture). |
 | `invalidArgument` | For example a malformed UUID, a write to the 0x2902 descriptor, or a value over 512 bytes. |
-| `cancelled` | The user dismissed the browser's chooser, or `pauseGatt(abortConnect: true)` aborted a client's connect. |
+| `cancelled` | The user dismissed the browser's chooser, `pauseGatt(abortConnect: true)` aborted a client's connect, or a paused client's `disconnect`/`dispose` left a held device with no owner and its held operations were dropped. |
 | `notOwner` | A client disconnected, paired or unpaired a device it does not own, or tried to take a device the default client connected. |
 | `pairingFailed` | Pairing failed or was declined. |
 | `unknown` | Anything else. |
@@ -496,8 +496,10 @@ device.connectionParameters.listen((p) => log('params=$p'));
   call and does not create the iOS central.
 - `mtuNow` / `mtu`: the ATT MTU the platform reported, `null` until it reports
   one and again after a disconnection. Android reports every negotiation,
-  including the one Android 14+ makes on its own after connecting; Apple
-  reports it on connect. `null` means "unknown", not 23: a link
+  including the one Android 14+ makes on its own after connecting. Apple
+  reports it on connect, where it may still be the default 23, and again when
+  a later GATT callback finds it changed; on an iPhone it was the negotiated
+  value by the end of the service discovery. `null` means "unknown", not 23: a link
   the OS already had may keep an MTU that was never reported, and on Android an
   MTU exchange started by the peripheral may also go unreported. ble_shield
   does not request an MTU itself.
@@ -556,7 +558,7 @@ All options are constructor parameters of `BleShield`:
 | `configureRestoration(id)` | See [iOS state restoration](#ios-state-restoration). |
 | `restoredIds`, `restoredDevices()`, `forgetRestoredId(id)` | Peripherals the OS reported connected without a connect from ble_shield. |
 | `setNativeLogLevel(level)` | See [Diagnostics](#diagnostics). |
-| `dispose()` | Stops listening. |
+| `dispose()` | Stops listening. GATT operations (reads, writes, notification changes, discoveries, descriptor, MTU and RSSI calls) still waiting for the lock, held or not, fail as disposed (`invalidArgument`) and never reach a device; the one running finishes. A disconnect already queued still runs. |
 
 ### BleShieldClient
 
@@ -590,8 +592,15 @@ disconnections are never held. With `abortConnect: true`, the client's
 owner); connect again after resuming. The default client operating a device
 held this way waits too. A held `connect` still counts as running for its
 device: the default client's `connect` of it throws `connectInProgress`, and
-`disconnect` fails it at once. Pairing does not take the GATT lock and
-`pauseGatt` does not hold it.
+`disconnect` fails it at once. When a paused client's `disconnect` or
+`dispose` leaves a held device with no owner, its held GATT operations fail
+with `cancelled` (`ShieldError.client` naming the client) and never reach the
+device; a device left to other paused owners stays held. A held auto-reconnect
+attempt is not failed: a `disconnect` with the default `rearm` of a device that
+dropped lets the attempt of that link loss run, as `ShieldDevice.disconnect`
+does (use `rearm: false` to stop it). `dispose` ends the
+pause only after giving up the ownerships. Pairing does not take the GATT lock
+and `pauseGatt` does not hold it.
 
 ### ShieldDevice
 
@@ -607,7 +616,7 @@ device: the default client's `connect` of it throws `connectInProgress`, and
 | `readRssi({timeout})` | RSSI of the current connection, in dBm. Runs under the global GATT lock. |
 | `isPaired()`, `pair()`, `unpair()`, `pairingState` | See [Pairing](#pairing). |
 | `mtuNow`, `mtu`; `connectionParametersNow`, `connectionParameters` | See [Diagnostics](#diagnostics). |
-| `dispose()` | Cancels an armed attempt and releases a pending OS request. It does not disconnect. |
+| `dispose()` | Cancels an armed attempt and releases a pending OS request. It does not disconnect. The device's GATT operations (reads, writes, notification changes, discoveries, descriptor, MTU and RSSI calls) still waiting for the lock fail as disposed (`invalidArgument`) and never reach it; the one running finishes. A disconnect already queued still runs. |
 
 ### ShieldCharacteristic and ShieldDescriptor
 

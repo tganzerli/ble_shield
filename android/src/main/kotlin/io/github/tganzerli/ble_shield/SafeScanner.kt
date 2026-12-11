@@ -33,19 +33,21 @@ private const val TAG = "BleShieldPlugin"
  * @property handler Runs the delayed retry; injectable for unit tests
  * @property reportsThrottle Whether a throttled start is reported as SCANNING_TOO_FREQUENTLY
  *   (Android 13+, matching the platform); injectable for unit tests
+ * @property clock Current time in milliseconds; injectable for unit tests
  */
 @SuppressLint("MissingPermission")
 class SafeScanner(
     private val bluetoothManager: BluetoothManager,
     private val handler: Handler = Handler(Looper.myLooper()!!),
     private val reportsThrottle: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val startTimes = LinkedList<Long>()
     private var awaitingScan = false
     private var isScanning = false
 
     fun startScan(filters: List<ScanFilter>, settings: ScanSettings, callback: ScanCallback) {
-        val now = System.currentTimeMillis()
+        val now = clock()
         startTimes.removeAll { now - it > EXCESSIVE_SCANNING_PERIOD_MS }
 
         if (startTimes.size >= NUM_SCAN_DURATIONS_KEPT) {
@@ -72,7 +74,18 @@ class SafeScanner(
             awaitingScan = false
             startTimes.addLast(now)
             try {
-                bluetoothManager.adapter.bluetoothLeScanner?.startScan(filters, settings, callback)
+                val scanner = bluetoothManager.adapter.bluetoothLeScanner
+                // A scan left registered by an adapter cycle (stopScan cannot
+                // run while the adapter is off) makes this start fail with
+                // SCAN_FAILED_ALREADY_STARTED. Stopping a callback that is not
+                // registered does nothing. Best effort: a failure here must
+                // not keep the start from being tried.
+                try {
+                    scanner?.stopScan(callback)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Clearing a previous scan failed: $e")
+                }
+                scanner?.startScan(filters, settings, callback)
                 isScanning = true
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to start Scan : $e")

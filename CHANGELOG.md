@@ -1,3 +1,36 @@
+## 0.10.0
+
+- A named client's `disconnect` or `dispose` while its GATT is paused no
+  longer lets the device's held operations run. When the device is left with
+  no owner, they fail with `cancelled` (`ShieldError.client` names the client)
+  and never reach the device; before, they were sent ahead of the disconnect.
+  `dispose` now ends the pause after giving up the ownerships, so a device
+  left to other owners that are all paused stays held instead of being freed.
+  A held auto-reconnect attempt is not failed: it follows
+  `ShieldDevice.disconnect`'s `rearm` rules.
+- `ShieldDevice.dispose` and `BleShield.dispose` no longer let GATT operations
+  still waiting for the lock (held by a pause or behind other operations) run
+  against a disposed device. They fail as disposed (`invalidArgument`); the
+  operation already running finishes, and a disconnect already queued still
+  runs. `BleShield.dispose` disposes every device before anything else,
+  named clients included, and only then clears the pauses.
+- A "connected" event repeated for a link this engine already opened (a plain
+  `connect()` or a reconnection) no longer puts the device in `restoredIds`
+  or the restored-id store. Connection events are not deduplicated, so the
+  same link reported twice used to read as an OS restoration.
+- iOS and macOS: `mtu` no longer stays at 23 after connecting until a
+  `requestMtu`. CoreBluetooth reports the default until the connection
+  settles and has no callback for the negotiated value, so the plugin reads it
+  again on every peripheral callback of the connection and reports it when it
+  changes; on an iPhone the negotiated value showed up during the service
+  discovery. A connection with no GATT operation at all is not read again and
+  keeps showing the value of the connect (23 on that iPhone).
+- Android: the first `startScan` after Bluetooth went off and on with a scan
+  running no longer fails with `scanFailed` (native code 1,
+  `SCAN_FAILED_ALREADY_STARTED`). The scan could not be stopped while the
+  adapter was off, so the system kept it registered; every scan start now
+  unregisters it first.
+
 ## 0.9.0
 
 - Writing more than 512 bytes to a characteristic or descriptor now throws

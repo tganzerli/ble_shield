@@ -200,6 +200,15 @@ class BleShieldClient {
   ///
   /// Never held: disconnections and [BleShield.systemDevices].
   ///
+  /// When this client's [disconnect] or [dispose] leaves a held device with
+  /// no owner, the device's held reads, writes, notification changes,
+  /// discoveries and descriptor, MTU and RSSI calls fail with
+  /// [ShieldErrorCode.cancelled] ([ShieldError.client] names this client)
+  /// and never reach it. With other owners left, nothing changes. A held
+  /// auto-reconnect attempt is not failed: it follows
+  /// [ShieldDevice.disconnect], so a [disconnect] with the default `rearm` of
+  /// a device that dropped lets the attempt of that link loss run.
+  ///
   /// A held [connect] still runs for its device: until [resumeGatt], the
   /// default client's [ShieldDevice.connect] of that device throws
   /// [ShieldErrorCode.connectInProgress] and another client's [connect] joins
@@ -218,7 +227,7 @@ class BleShieldClient {
   /// it. The future completes when the aborted connect has ended (at once
   /// when there is none); it never throws.
   ///
-  /// The pause holds until [resumeGatt] or [dispose]. Calling it again
+  /// The pause holds until [resumeGatt] or the end of [dispose]. Calling it again
   /// changes nothing, except that [abortConnect] still aborts.
   Future<void> pauseGatt({bool abortConnect = false}) async {
     _checkAlive();
@@ -309,6 +318,12 @@ class BleShieldClient {
   /// Throws [ShieldErrorCode.notOwner] when this client does not own it. If
   /// the disconnect fails and the device is still connected, the client keeps
   /// its ownership.
+  ///
+  /// While this client is paused ([pauseGatt]) and is the last owner, the
+  /// device's held GATT operations fail with [ShieldErrorCode.cancelled]
+  /// ([ShieldError.client] names this client) and never reach the device,
+  /// even if the disconnect then fails and the client keeps its ownership.
+  /// Auto-reconnect attempts are not among them (see [pauseGatt]).
   Future<void> disconnect(
     String remoteId, {
     Duration timeout = const Duration(seconds: 35),
@@ -423,6 +438,11 @@ class BleShieldClient {
   /// `rearm: false`) the devices it was the last owner of. The persisted
   /// ownership of this client is dropped too. [BleShield.client] with the
   /// same name returns a new client afterwards.
+  ///
+  /// A pause ([pauseGatt]) ends after the ownerships: the held GATT operations
+  /// of a device this client leaves with no owner fail with
+  /// [ShieldErrorCode.cancelled] and never reach the device, and a device
+  /// left to other owners that are all paused stays held.
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
@@ -430,18 +450,23 @@ class BleShieldClient {
     for (final device in _shield._devices.values.toList()) {
       device._withdrawConnectOf(name);
     }
-    _resumeGatt();
-    await _shield._stopLease(_lease);
-    await _shield._loadOwners();
-    for (final id in ownedIds.toList()) {
-      if (_shield._removeOwner(id, name) > 0) continue;
-      final device = _shield._devices[id];
-      if (device == null) continue;
-      try {
-        await device.disconnect(rearm: false);
-      } catch (_) {
-        // Best effort: the client is gone either way.
+    // The pause outlives the ownerships: a device this client leaves with
+    // no owner fails its held operations instead of running them.
+    try {
+      await _shield._stopLease(_lease);
+      await _shield._loadOwners();
+      for (final id in ownedIds.toList()) {
+        if (_shield._removeOwner(id, name) > 0) continue;
+        final device = _shield._devices[id];
+        if (device == null) continue;
+        try {
+          await device.disconnect(rearm: false);
+        } catch (_) {
+          // Best effort: the client is gone either way.
+        }
       }
+    } finally {
+      _resumeGatt();
     }
     // Only now, so a new client with this name cannot have its ownership
     // taken by the loop above.

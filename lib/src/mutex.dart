@@ -46,6 +46,22 @@ class GattMutex {
     return true;
   }
 
+  /// Takes out every waiting operation of [device] (see [GattTicket.device]):
+  /// their [protect] fails with the error [error] builds and their bodies
+  /// never run. The operation holding the lock is not in the queue and
+  /// finishes. Returns how many were taken out.
+  int withdrawDevice(String device, Object Function() error) {
+    final out = [
+      for (final t in _queue)
+        if (t.device == device) t,
+    ];
+    for (final t in out) {
+      _queue.remove(t);
+      t._turn.completeError(error());
+    }
+    return out.length;
+  }
+
   /// Asks the held operations again. Call it when something they depend on
   /// changed (a client resumed, a device changed owners).
   void reevaluate() => _dispatch();
@@ -66,6 +82,12 @@ class GattMutex {
 
 /// One operation's place in a [GattMutex].
 class GattTicket {
+  GattTicket({this.device});
+
+  /// The device this operation works on, for [GattMutex.withdrawDevice].
+  /// Null for an operation that is not taken out with its device's.
+  final String? device;
+
   /// The lock was handed to this operation (its body may not have run yet).
   bool granted = false;
 

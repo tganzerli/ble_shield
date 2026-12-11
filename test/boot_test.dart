@@ -205,6 +205,69 @@ void main() {
       expect(shield.restoredIds, isEmpty);
     });
 
+    // The native connect only returns on its own "connected" event, which
+    // reaches the shield first; what can come after is the same link
+    // reported again (connection events are not deduplicated).
+    for (final target in [android, iOS]) {
+      test(
+          '$target: a "connected" repeated after connect returns is not '
+          '"restored"', () async {
+        final store = InMemoryRestoredIdStore();
+        final shield = BleShield(
+            platform: fake, targetPlatform: target, restoredIdStore: store);
+        await shield.device(x).connect();
+        fake.emitConnection(x, true); // the same link, reported again
+        await settle();
+        expect(shield.restoredIds, isEmpty);
+        expect(await store.load(), isEmpty);
+        expect(shield.device(x).isConnected, isTrue);
+      });
+    }
+
+    test(
+        'iOS: a restored device returned connected and then forgotten is not '
+        'marked again by the same link reported again', () async {
+      final store = InMemoryRestoredIdStore();
+      await store.save({x});
+      fake.states[x] = BleConnectionState.connected;
+      final shield = BleShield(
+          platform: fake, targetPlatform: iOS, restoredIdStore: store);
+      final restored = await shield.restoredDevices();
+      expect(restored.single.isConnected, isTrue,
+          reason: 'Apple re-adopts it natively: the link is usable');
+      expect(shield.restoredIds, {x});
+      await shield.forgetRestoredId(x);
+      fake.emitConnection(x, true); // the adopted link, reported again
+      await settle();
+      expect(shield.restoredIds, isEmpty);
+      expect(await store.load(), isEmpty);
+    });
+
+    test('a connected event for a device that is not connected is "restored"',
+        () async {
+      final shield = BleShield(platform: fake, targetPlatform: iOS);
+      final d = shield.device(x); // an instance, but no connect
+      fake.emitConnection(x, true);
+      await settle();
+      expect(shield.restoredIds, {x});
+      expect(d.isConnected, isTrue);
+    });
+
+    test(
+        'a connected event for a device only seen through systemDevices is '
+        '"restored"', () async {
+      fake.systemDevices = [
+        BleDevice(deviceId: x, name: null, services: const []),
+      ];
+      final shield = BleShield(platform: fake, targetPlatform: android);
+      final found = await shield.systemDevices(withServices: const []);
+      expect(found.single.isConnected, isTrue,
+          reason: 'connected per the OS, without a GATT client of this engine');
+      fake.emitConnection(x, true);
+      await settle();
+      expect(shield.restoredIds, {x});
+    });
+
     test('persisted ids are hydrated with their current state on next launch',
         () async {
       final store = InMemoryRestoredIdStore();

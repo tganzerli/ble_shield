@@ -83,6 +83,10 @@ class ShieldDevice {
   /// A connect started by ble_shield is running or pending.
   bool get _initiatedByShield => _connecting || _attemptPending;
 
+  /// The link is this engine's own: connected, with its GATT client attached
+  /// (not only seen through [BleShield.systemDevices]).
+  bool get _ownsLink => isConnected && !_needsOwnConnect;
+
   /// Connected per the OS, but this engine has no GATT client yet
   /// ([BleShield.systemDevices]).
   bool _needsOwnConnect = false;
@@ -441,6 +445,7 @@ class ShieldDevice {
           ShieldErrorCode.notConnected, '$remoteId is not connected');
     }
     return _shield._mutex.protect(() async {
+      _checkAlive(); // disposed after the lock was handed over
       if (!isConnected) {
         throw ShieldError(
             ShieldErrorCode.notConnected, '$remoteId is not connected');
@@ -450,7 +455,10 @@ class ShieldDevice {
       } catch (e) {
         throw _shield._map(e, op);
       }
-    }, held: () => _shield._gattHeld(remoteId));
+    },
+        held: () => _shield._gattHeld(remoteId),
+        // Failed with its device when a paused client gives it up.
+        ticket: GattTicket(device: remoteId));
   }
 
   // ------------------------------------------------------------ connection
@@ -919,10 +927,23 @@ class ShieldDevice {
 
   /// Releases this instance; [BleShield.device] returns a new one afterwards.
   /// Does not disconnect: call [disconnect] first if needed.
+  ///
+  /// GATT operations of this device still waiting for the lock (held by a
+  /// pause or behind other operations) fail as disposed
+  /// ([ShieldErrorCode.invalidArgument]) and never reach the device; the one
+  /// running finishes. A [disconnect] already queued still runs.
   Future<void> dispose() async {
     if (_disposed) return;
     _connectGeneration++;
     _withdrawWaitingConnect();
+    // Its GATT operations still waiting would run for a device that is gone.
+    _shield._mutex.withdrawDevice(
+      remoteId,
+      () => ShieldError(
+        ShieldErrorCode.invalidArgument,
+        'device $remoteId was disposed',
+      ),
+    );
     _onDispose();
     _disposed = true;
     _shield._devices.remove(remoteId);

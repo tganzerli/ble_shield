@@ -210,8 +210,11 @@ class BleShield {
     if (change.isConnected) {
       _knownConnected.add(id);
       // Connected without a connect from ble_shield: restored by the OS
-      // (iOS state restoration) or a request that survived elsewhere.
-      if (device == null || !device._initiatedByShield) _markRestored(id);
+      // (iOS state restoration) or a request that survived elsewhere. The
+      // same link reported again (events are not deduplicated) is not one.
+      if (device == null || !(device._initiatedByShield || device._ownsLink)) {
+        _markRestored(id);
+      }
     } else {
       _knownConnected.remove(id);
     }
@@ -1215,12 +1218,29 @@ class BleShield {
   }
 
   /// Removes [name] from [id]'s owners; returns how many owners remain.
+  ///
+  /// When this frees a device a pause held (its last owner gave it up), the
+  /// device's held GATT operations fail with [ShieldErrorCode.cancelled]
+  /// instead of running: they were asked for a client that is gone.
   int _removeOwner(String id, String name) {
     final owners = _owners[id];
     if (owners == null) return 0;
+    final wasHeld = _gattHeld(id);
     if (owners.remove(name)) {
       if (owners.isEmpty) _owners.remove(id);
       _persistOwners();
+      if (wasHeld && !_gattHeld(id)) {
+        // Before reevaluate, so none of them is handed the lock.
+        _mutex.withdrawDevice(
+          id,
+          () => ShieldError(
+            ShieldErrorCode.cancelled,
+            'held operation on $id cancelled: client "$name" gave up the '
+            'device while its GATT was paused',
+            client: name,
+          ),
+        );
+      }
       _mutex.reevaluate();
     }
     return owners.length;
@@ -1248,10 +1268,17 @@ class BleShield {
 
   /// Stops listening to the native layer. The instance is unusable afterwards.
   /// Named clients are released without touching their devices' links.
+  /// GATT operations still waiting for the lock, held or not, fail as
+  /// disposed ([ShieldErrorCode.invalidArgument]) and never reach a device;
+  /// the one running finishes. A disconnect already queued still runs.
   Future<void> dispose() async {
     for (final lease in _leases.toList()) {
       _endLease(lease);
     }
+    // Every device is disposed before anything awaits (the synchronous part of
+    // ShieldDevice.dispose takes its waiting operations out), so none of them
+    // is handed the lock while the teardown yields; only then do the pauses go.
+    final devices = [for (final d in _devices.values.toList()) d.dispose()];
     for (final c in _clients.values.toList()) {
       c._disposed = true;
       await c._lease.close();
@@ -1259,9 +1286,7 @@ class BleShield {
     _clients.clear();
     _gattPaused.clear();
     _mutex.reevaluate();
-    for (final d in _devices.values.toList()) {
-      await d.dispose();
-    }
+    await Future.wait(devices);
     _defaultHeld.clear();
     await _scanSub?.cancel();
     await _adapterSub?.cancel();

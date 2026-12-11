@@ -131,6 +131,45 @@ void main() {
     expect(mutex.pending, 0);
   });
 
+  test('withdrawDevice fails the waiting operations of one device only',
+      () async {
+    var paused = true;
+    final gate = Completer<void>();
+    final running = mutex.protect(() async {
+      order.add('x-running+');
+      await gate.future;
+      order.add('x-running-');
+    }, ticket: GattTicket(device: 'x'));
+    Future<void> on(String device, String name) =>
+        mutex.protect(() async => order.add(name),
+            held: () => paused, ticket: GattTicket(device: device));
+    final x1 = on('x', 'x1');
+    final y1 = on('y', 'y1');
+    final x2 = on('x', 'x2');
+    final plain = op('plain');
+    final failed = Future.wait([
+      expectLater(x1, throwsStateError),
+      expectLater(x2, throwsStateError),
+    ]);
+    var built = 0;
+    expect(
+        mutex.withdrawDevice('x', () {
+          built++;
+          return StateError('gone');
+        }),
+        2);
+    await failed;
+    expect(built, 2, reason: 'one error per operation');
+    expect(mutex.withdrawDevice('x', () => StateError('again')), 0);
+    gate.complete();
+    await Future.wait([running, plain]);
+    paused = false;
+    mutex.reevaluate();
+    await y1;
+    expect(order, ['x-running+', 'x-running-', 'plain+', 'plain-', 'y1']);
+    expect(mutex.pending, 0);
+  });
+
   test('a failing operation releases the lock', () async {
     final failing = mutex.protect<void>(() async => throw StateError('x'));
     final next = op('next');

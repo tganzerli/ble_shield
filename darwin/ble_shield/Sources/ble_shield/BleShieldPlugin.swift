@@ -299,6 +299,7 @@ private class BleCentralDarwin: NSObject, BleShieldNativePlatformChannel, BleShi
   }
 
   func cleanUpConnection(deviceId: String) {
+    reportedMtus.removeValue(forKey: deviceId.uppercased())
     let error = createFlutterError(code: .deviceDisconnected, message: "Device Disconnected")
 
     characteristicReadFutures.failAndRemoveAll(matching: deviceId, with: error)
@@ -531,9 +532,9 @@ private class BleCentralDarwin: NSObject, BleShieldNativePlatformChannel, BleShi
       completion(Result.failure(createFlutterError(code: .deviceNotFound, message: "Unknown deviceId:\(self)")))
       return
     }
-    let mtu = peripheral.maximumWriteValueLength(for: CBCharacteristicWriteType.withoutResponse)
-    let GATT_HEADER_LENGTH = 3
-    let mtuResult = Int64(mtu + GATT_HEADER_LENGTH)
+    let mtuResult = currentMtu(peripheral)
+    // Dart publishes this result itself: do not report the same value again.
+    if reportedMtus[deviceId.uppercased()] != nil { reportedMtus[deviceId.uppercased()] = mtuResult }
     completion(Result.success(mtuResult))
   }
 
@@ -706,10 +707,36 @@ private class BleCentralDarwin: NSObject, BleShieldNativePlatformChannel, BleShi
 
   public func centralManager(_: CBCentralManager, didConnect peripheral: CBPeripheral) {
     callbackChannel.onConnectionChanged(deviceId: peripheral.uuid.uuidString, connected: true, error: nil, errorCode: nil, nativeErrorCode: nil) { _ in }
-    // Apple negotiates the MTU itself and has no callback for it: report the
-    // value the connection has now (same formula as requestMtu).
-    let mtu = Int64(peripheral.maximumWriteValueLength(for: CBCharacteristicWriteType.withoutResponse) + 3)
-    callbackChannel.onMtuChanged(deviceId: peripheral.uuid.uuidString, mtu: mtu) { _ in }
+    // Opens the MTU entry of this connection; always reported once here.
+    reportedMtus[peripheral.uuid.uuidString.uppercased()] = mtuNotReported
+    reportMtuIfChanged(peripheral)
+  }
+
+  /// Last MTU reported to Dart per connection (uppercased id). Only
+  /// didConnect opens an entry and cleanUpConnection closes it, so a callback
+  /// that arrives after a disconnect was asked (the peripheral may still read
+  /// as connected until didDisconnect) reports nothing.
+  private var reportedMtus: [String: Int64] = [:]
+  private let mtuNotReported: Int64 = -1
+
+  /// The ATT MTU of the connection, as requestMtu returns it.
+  private func currentMtu(_ peripheral: CBPeripheral) -> Int64 {
+    Int64(peripheral.maximumWriteValueLength(for: CBCharacteristicWriteType.withoutResponse) + 3)
+  }
+
+  /// Apple negotiates the MTU itself and has no callback for it, and reports
+  /// the default (23) right after connecting; on an iPhone the negotiated
+  /// value was in place by the end of the service discovery. So it is read
+  /// again on every delegate
+  /// callback of the peripheral and reported only when it changed, while the
+  /// connection's entry is open.
+  private func reportMtuIfChanged(_ peripheral: CBPeripheral) {
+    let deviceId = peripheral.uuid.uuidString
+    guard let last = reportedMtus[deviceId.uppercased()], peripheral.state == .connected else { return }
+    let mtu = currentMtu(peripheral)
+    if last == mtu { return }
+    reportedMtus[deviceId.uppercased()] = mtu
+    callbackChannel.onMtuChanged(deviceId: deviceId, mtu: mtu) { _ in }
   }
 
   private func handlePeripheralDisconnection(deviceId: String, error: Error?) {
@@ -752,11 +779,13 @@ private class BleCentralDarwin: NSObject, BleShieldNativePlatformChannel, BleShi
   }
 
   public func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+    reportMtuIfChanged(peripheral)
     let deviceId = peripheral.uuid.uuidString
     activeServiceDiscoveries[deviceId]?.handleDidDiscoverServices(peripheral, error: error)
   }
 
   public func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+    reportMtuIfChanged(peripheral)
     let deviceId = peripheral.uuid.uuidString
     guard (service as AnyObject) is CBService else {
       let actual = NSStringFromClass(type(of: service as AnyObject))
@@ -771,6 +800,7 @@ private class BleCentralDarwin: NSObject, BleShieldNativePlatformChannel, BleShi
   }
 
   public func peripheral(_ peripheral: CBPeripheral, didDiscoverDescriptorsFor characteristic: CBCharacteristic, error: Error?) {
+    reportMtuIfChanged(peripheral)
     let deviceId = peripheral.uuid.uuidString
     guard (characteristic as AnyObject) is CBCharacteristic else {
       let actual = NSStringFromClass(type(of: characteristic as AnyObject))
@@ -797,6 +827,7 @@ private class BleCentralDarwin: NSObject, BleShieldNativePlatformChannel, BleShi
   }
 
   public func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
+    reportMtuIfChanged(peripheral)
     guard let index = characteristicWriteFutures.firstIndex(where: {
       $0.deviceId == peripheral.uuid.uuidString && $0.isFor(characteristic)
     }) else {
@@ -813,6 +844,7 @@ private class BleCentralDarwin: NSObject, BleShieldNativePlatformChannel, BleShi
   }
 
   public func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor descriptor: CBDescriptor, error: Error?) {
+    reportMtuIfChanged(peripheral)
     guard let future = descriptorReadFutures.popFirst(where: {
       $0.deviceId == peripheral.uuid.uuidString && $0.isFor(descriptor)
     }) else {
@@ -839,6 +871,7 @@ private class BleCentralDarwin: NSObject, BleShieldNativePlatformChannel, BleShi
   }
 
   public func peripheral(_ peripheral: CBPeripheral, didWriteValueFor descriptor: CBDescriptor, error: Error?) {
+    reportMtuIfChanged(peripheral)
     guard let future = descriptorWriteFutures.popFirst(where: {
       $0.deviceId == peripheral.uuid.uuidString && $0.isFor(descriptor)
     }) else {
@@ -854,6 +887,7 @@ private class BleCentralDarwin: NSObject, BleShieldNativePlatformChannel, BleShi
   }
 
   public func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+    reportMtuIfChanged(peripheral)
     guard let future = characteristicNotifyFutures.popFirst(where: {
       $0.deviceId == peripheral.uuid.uuidString && $0.isFor(characteristic)
     }) else {
@@ -869,6 +903,7 @@ private class BleCentralDarwin: NSObject, BleShieldNativePlatformChannel, BleShi
   }
 
   public func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+    reportMtuIfChanged(peripheral)
     // Check if this is a read operation first
     let isReadOperation = characteristicReadFutures.contains { future in
       future.deviceId == peripheral.uuid.uuidString && future.isFor(characteristic)
@@ -926,6 +961,7 @@ private class BleCentralDarwin: NSObject, BleShieldNativePlatformChannel, BleShi
   }
 
   public func peripheral(_ peripheral: CBPeripheral, didReadRSSI RSSI: NSNumber, error: Error?) {
+    reportMtuIfChanged(peripheral)
     guard let future = rssiReadFutures.popFirst(where: {
       $0.deviceId == peripheral.uuid.uuidString
     }) else {
